@@ -124,7 +124,11 @@ func (h WebSocketHandler) ServeHTTP(w http.ResponseWriter, r *http.Request, _ ca
 	var conn net.Conn
 	switch h.Type {
 	case StreamConnectionType:
-		streamConn, err := websocket.Upgrade(webSocketResponseWriter{w}, r, nil)
+		writer := w
+		if _, ok := writer.(http.Hijacker); !ok {
+			writer = hijackableResponseWriter{ResponseWriter: writer}
+		}
+		streamConn, err := websocket.Upgrade(writer, r, nil)
 		if err != nil {
 			h.logger.Error("failed to upgrade stream WebSocket", "err", err)
 			return nil
@@ -165,17 +169,20 @@ func websocketPacketTransport(r *http.Request) string {
 	return "ws"
 }
 
-// webSocketResponseWriter exposes the Hijacker interface required by the SDK
-// through Caddy's supported response-writer unwrapping path.
-type webSocketResponseWriter struct {
+// hijackableResponseWriter exposes [http.Hijacker] on an [http.ResponseWriter]
+// that only supports hijacking through [http.ResponseController].
+type hijackableResponseWriter struct {
 	http.ResponseWriter
 }
 
-func (w webSocketResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+var _ http.Hijacker = hijackableResponseWriter{}
+
+func (w hijackableResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return http.NewResponseController(w.ResponseWriter).Hijack()
 }
 
-func (w webSocketResponseWriter) Unwrap() http.ResponseWriter {
+// Unwrap keeps [http.ResponseController] working for callers further down.
+func (w hijackableResponseWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 
