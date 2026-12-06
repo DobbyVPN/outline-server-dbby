@@ -136,10 +136,14 @@ def go_tuple(version):
 
 
 def go_minimum(manifest):
-    match = re.search(r'^go ([\d.]+)$', manifest, re.M)
-    if not match:
+    minimum = re.search(r'^go ([\d.]+)$', manifest, re.M)
+    if not minimum:
         raise RuntimeError('Missing upstream Go minimum')
-    return match.group(1)
+    versions = [minimum.group(1)]
+    toolchain = re.search(r'^toolchain go([\d.]+)$', manifest, re.M)
+    if toolchain:
+        versions.append(toolchain.group(1))
+    return max(versions, key=go_tuple)
 
 
 def select_go(current, minimum):

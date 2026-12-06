@@ -61,13 +61,13 @@ test -f "$module_dir/go.mod"
 test -f "$module_dir/cmd/caddy/main.go"
 test -f "$source_dir/LICENSE"
 
-expected_go_version=${EXPECTED_GO_VERSION:-1.26.8}
-expected_caddy_version=${EXPECTED_CADDY_VERSION:-v2.11.7}
-expected_server_module=${EXPECTED_OUTLINE_SERVER_MODULE:-golang.getoutline.org/tunnel-server}
-expected_server_version=${EXPECTED_OUTLINE_SERVER_VERSION:-v1.9.3-rc2.0.20260904072137-2e9909e67173}
-expected_server_replacement_module=${EXPECTED_OUTLINE_SERVER_REPLACEMENT_MODULE:-github.com/DobbyVPN/outliner-tunnel-server-fork}
+expected_go_version=${EXPECTED_GO_VERSION:?must come from the release lock}
+expected_caddy_version=${EXPECTED_CADDY_VERSION:?must come from the release lock}
+expected_server_module=${EXPECTED_OUTLINE_SERVER_MODULE:?must come from the release lock}
+expected_server_version=${EXPECTED_OUTLINE_SERVER_VERSION:?must come from the release lock}
+expected_server_replacement_module=${EXPECTED_OUTLINE_SERVER_REPLACEMENT_MODULE:?must come from the release lock}
 expected_server_replacement_version=${EXPECTED_OUTLINE_SERVER_REPLACEMENT_VERSION:-}
-binary_version=${BINARY_VERSION:-v2.11.7-r3-dbby}
+binary_version=${BINARY_VERSION:?must come from the release lock}
 
 if [ -z "$expected_server_replacement_version" ]; then
   echo "EXPECTED_OUTLINE_SERVER_REPLACEMENT_VERSION is required; the fork pseudo-version pin is pending" >&2

@@ -63,6 +63,9 @@ class SelectionTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'Invalid Outline'):
                 u.resolve_changes(lock(),[{'tag_name':'v2.11.9'}])
 
+    def test_upstream_toolchain_patch_requirement_is_honored(self):
+        self.assertEqual(u.go_minimum('go 1.27.0\ntoolchain go1.27.4\n'),'1.27.4')
+
     def test_go_is_not_downgraded(self):
         self.assertEqual(u.select_go('1.27.3','1.26.0'),'1.27.3')
 

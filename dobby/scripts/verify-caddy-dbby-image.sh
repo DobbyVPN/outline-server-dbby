@@ -15,10 +15,10 @@ expected_modules=(
   http.handlers.websocket2layer4
 )
 
-expected_upstream_version="${CADDY_UPSTREAM_VERSION:-v2.11.7}"
-expected_server_module="${OUTLINE_SERVER_MODULE:-golang.getoutline.org/tunnel-server}"
-expected_server_version="${OUTLINE_SERVER_VERSION:-v1.9.3-rc2.0.20260904072137-2e9909e67173}"
-expected_replacement_module="${OUTLINE_SERVER_REPLACEMENT_MODULE:-github.com/DobbyVPN/outliner-tunnel-server-fork}"
+expected_upstream_version="${CADDY_UPSTREAM_VERSION:?must come from the release lock}"
+expected_server_module="${OUTLINE_SERVER_MODULE:?must come from the release lock}"
+expected_server_version="${OUTLINE_SERVER_VERSION:?must come from the release lock}"
+expected_replacement_module="${OUTLINE_SERVER_REPLACEMENT_MODULE:?must come from the release lock}"
 expected_replacement_version="${OUTLINE_SERVER_REPLACEMENT_VERSION:-}"
 if [[ -z "$expected_replacement_version" ]]; then
   echo "OUTLINE_SERVER_REPLACEMENT_VERSION is required to verify image module provenance" >&2
