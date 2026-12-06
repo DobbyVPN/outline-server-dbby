@@ -4,7 +4,7 @@ This module adds an Outline Shadowsocks app and a WebSocket handler to Caddy. St
 
 ## Build and run
 
-Use Go 1.26.8 or later. From this directory, build the Caddy binary with the Outline, Caddy standard, YAML adapter, and layer4 modules registered:
+Use a Go toolchain satisfying this module's `go.mod`; the Dobby release lock records the exact tested toolchain. From this directory, build the Caddy binary with the Outline, Caddy standard, YAML adapter, and layer4 modules registered:
 
 ```sh
 go build -tags nomysql -o ./caddy ./cmd/caddy
@@ -49,7 +49,7 @@ Run the full compatibility review, including isolated clients built against the 
 ./scripts/review.sh
 ```
 
-The review script builds Caddy with Go 1.26.8 and the clients with Go 1.25.5 (downloaded by Go's toolchain selector if needed). It runs the integration and unit suite under the race detector.
+The release pipeline supplies `GO_VERSION`, `CADDY_VERSION` and `BINARY_VERSION` from its lock to the review script. For a manual review, set these explicitly. The clients retain Go 1.25.5 (downloaded by Go's toolchain selector if needed). It runs the integration and unit suite under the race detector.
 
 ## Dependency verification note
 

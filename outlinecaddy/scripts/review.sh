@@ -10,9 +10,11 @@ if [[ -z "${GO_BIN}" || ! -x "${GO_BIN}" ]]; then
 	exit 2
 fi
 
+EXPECTED_SERVER_GO_VERSION="${GO_VERSION:?GO_VERSION must come from the release lock}"
+EXPECTED_BINARY_VERSION="${BINARY_VERSION:?BINARY_VERSION must come from the release lock}"
 SERVER_GO_VERSION="$(GOTOOLCHAIN=local "${GO_BIN}" version | awk '{print $3}')"
-if [[ "${SERVER_GO_VERSION}" != "go1.26.8" ]]; then
-	echo "review: server build requires Go 1.26.8; got ${SERVER_GO_VERSION}" >&2
+if [[ "${SERVER_GO_VERSION}" != "go${EXPECTED_SERVER_GO_VERSION}" ]]; then
+	echo "review: server build requires Go ${EXPECTED_SERVER_GO_VERSION}; got ${SERVER_GO_VERSION}" >&2
 	exit 2
 fi
 
@@ -50,14 +52,14 @@ if [[ "${STOCK_GO}" != "go1.25.5" || "$(module_version "${STOCK_INFO}" golang.ge
 	exit 1
 fi
 
-echo "review: building Caddy v2.11.7 with the Outline modules"
+echo "review: building locked Caddy ${CADDY_VERSION} with the Outline modules"
 (
 	cd "${MODULE_DIR}"
 	GOTOOLCHAIN=local "${GO_BIN}" build -mod=readonly -tags=nomysql \
-		-ldflags='-X github.com/caddyserver/caddy/v2.CustomVersion=v2.11.7-r3-dbby' \
+		-ldflags="-X github.com/caddyserver/caddy/v2.CustomVersion=${EXPECTED_BINARY_VERSION}" \
 		-o "${CADDY_BINARY}" ./cmd/caddy
 )
-if [[ "$("${CADDY_BINARY}" version | awk '{print $1}')" != "v2.11.7-r3-dbby" ]]; then
+if [[ "$("${CADDY_BINARY}" version | awk '{print $1}')" != "${EXPECTED_BINARY_VERSION}" ]]; then
 	echo "review: built Caddy binary does not report the requested custom version" >&2
 	exit 1
 fi
@@ -70,4 +72,4 @@ echo "review: running serial Caddy compatibility and race tests"
 	GOTOOLCHAIN=local "${GO_BIN}" test -mod=readonly -race -count=1 -timeout=30m -tags=integration -v ./...
 )
 
-echo "review: passed (Go 1.25.5 isolated SDK clients, Caddy v2.11.7, TLS 1.2/1.3 integration and race tests)"
+echo "review: passed (Go 1.25.5 isolated SDK clients, locked Caddy ${CADDY_VERSION}, TLS 1.2/1.3 integration and race tests)"
