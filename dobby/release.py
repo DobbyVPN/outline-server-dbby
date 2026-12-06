@@ -23,7 +23,7 @@ def load_environment():
     wrapper = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
     subprocess.run(['git', 'merge-base', '--is-ancestor', sha, wrapper], check=True)
     subprocess.run(['git', 'merge-base', '--is-ancestor', replacement['commit'], sha], check=True)
-    owned = ['.', ':(top,exclude)dobby', ':(top,exclude).github', ':(top,exclude).gitignore']
+    owned = [':/', ':(top,exclude)dobby', ':(top,exclude).github', ':(top,exclude).gitignore']
     changed = subprocess.check_output(['git', 'diff', '--name-only', sha, wrapper, '--', *owned], text=True).strip()
     if changed:
         raise RuntimeError('Source files changed after pinned source commit: ' + changed)

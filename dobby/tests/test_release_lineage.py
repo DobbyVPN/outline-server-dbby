@@ -32,8 +32,13 @@ class ReleaseLineageTests(unittest.TestCase):
 
     def invoke(self):
         self.file.write_text(json.dumps(self.lock))
-        with patch.object(r,'LOCK',self.file),patch.dict(os.environ,{'GITHUB_ENV':str(self.repo/'environment')}):
-            r.load_environment()
+        previous=Path.cwd()
+        os.chdir(self.repo/'dobby')
+        try:
+            with patch.object(r,'LOCK',self.file),patch.dict(os.environ,{'GITHUB_ENV':str(self.repo/'environment')}):
+                r.load_environment()
+        finally:
+            os.chdir(previous)
 
     def test_exact_source_and_core_ancestors_are_accepted(self):
         self.invoke()
