@@ -104,7 +104,14 @@ def push(branch):
 
 def commit(message):
     git('add', '--all')
-    git('commit', '-m', message)
+    parent_dates = []
+    for revision in ('HEAD', 'MERGE_HEAD'):
+        result = subprocess.run(['git', 'show', '-s', '--format=%ct', revision], text=True, capture_output=True)
+        if result.returncode == 0:
+            parent_dates.extend(int(value) for value in result.stdout.splitlines())
+    epoch = max(parent_dates or [1700000000]) + 1
+    date = str(epoch) + ' +0000'
+    git('commit', '-m', message, env={**os.environ, 'GIT_AUTHOR_DATE': date, 'GIT_COMMITTER_DATE': date})
     return git('rev-parse', 'HEAD')
 
 
@@ -214,7 +221,7 @@ def prepare():
         return
     git('config', 'user.name', 'github-actions[bot]')
     git('config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com')
-    branch = 'automation/upstream-' + base[:12]
+    branch = 'automation/core-' + base[:12] + '-' + changes.get('outline', lock['upstream']['commit'])[:12]
     outline_changed = 'outline' in changes
     if outline_changed:
         revision = changes['outline']
@@ -262,7 +269,7 @@ def prepare():
     lock['release'].update(release_identity(lock['release'], lock['caddy']['version']))
     LOCK.write_text(json.dumps(lock, indent=2) + '\n')
     revision = commit('chore(release): lock tested upstream candidate identities')
-    push(branch)
+    push('automation/candidate-' + revision[:20])
     outputs(mode='update', base=base, revision=revision)
 
 

@@ -137,6 +137,13 @@ class ThreeWayTests(unittest.TestCase):
         self.assertTrue((self.repo/'outlinecaddy/dobby.go').exists())
         self.assertTrue(u.ancestor(self.new,u.git('rev-parse','HEAD')))
 
+    def test_same_upstream_inputs_reproduce_the_same_candidate_commit(self):
+        u.apply_outline_delta(self.base,self.new)
+        first=u.git('rev-parse','HEAD')
+        u.git('reset','--hard',self.ours)
+        u.apply_outline_delta(self.base,self.new)
+        self.assertEqual(u.git('rev-parse','HEAD'),first)
+
     def test_conflict_stops_without_a_new_commit(self):
         self.write('service/core.go','Dobby conflicting repair\n');ours=u.commit('Dobby conflicting repair')
         with self.assertRaises(subprocess.CalledProcessError):u.apply_outline_delta(self.base,self.new)
