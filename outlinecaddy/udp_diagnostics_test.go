@@ -238,8 +238,26 @@ func TestReadBuildMetadataReportsBuildAndEffectiveCoreVersions(t *testing.T) {
 	require.NotEqual(t, "dev", metadata.buildVersion)
 	require.NotEmpty(t, metadata.goVersion)
 	require.NotEmpty(t, metadata.caddyVersion)
-	require.Equal(t, outlineCoreModule, metadata.coreModule)
-	require.Equal(t, "unknown", metadata.coreVersion)
+	// Test binaries may contain dependency build information. Check the actual
+	// effective module when available instead of assuming no dependency metadata.
+	expectedModule, expectedVersion := outlineCoreModule, "unknown"
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, dependency := range info.Deps {
+			if dependency.Path != outlineCoreModule && dependency.Path != outlineCoreForkModule {
+				continue
+			}
+			expectedModule, expectedVersion = dependency.Path, dependency.Version
+			if replacement := dependency.Replace; replacement != nil {
+				expectedModule, expectedVersion = replacement.Path, replacement.Version
+				if expectedVersion == "" {
+					expectedVersion = "local"
+				}
+			}
+			break
+		}
+	}
+	require.Equal(t, expectedModule, metadata.coreModule)
+	require.Equal(t, expectedVersion, metadata.coreVersion)
 }
 
 func TestEffectiveCoreMetadataUsesVersionedReplacement(t *testing.T) {
