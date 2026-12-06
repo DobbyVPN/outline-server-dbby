@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""Follow stable Caddy releases and Outline master, retaining tested Dobby patches."""
+import base64
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+LOCK = Path('dobby/caddy-dbby.lock.json')
+CONTEXT = 'Server verification'
+WORKFLOW = '/actions/workflows/upstream.yml'
+OUTLINE = 'OutlineFoundation/tunnel-server'
+CADDY = 'caddyserver/caddy'
+
+
+def git(*args, data=None, env=None):
+    return subprocess.check_output(['git', *args], input=data, text=True, env=env).strip()
+
+
+def api(method, path, body=None, missing=False, repository=None):
+    url = 'https://api.github.com/repos/' + (repository or os.environ['GITHUB_REPOSITORY']) + path
+    request = urllib.request.Request(url, method=method,
+        data=None if body is None else json.dumps(body).encode(),
+        headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+                 'Accept': 'application/vnd.github+json', 'Content-Type': 'application/json',
+                 'User-Agent': 'outline-server-dbby-updater'})
+    try:
+        with urllib.request.urlopen(request, timeout=45) as response:
+            raw = response.read()
+            return json.loads(raw) if raw else None
+    except urllib.error.HTTPError as error:
+        if missing and error.code == 404:
+            return None
+        raise RuntimeError(f'GitHub {method} {path}: HTTP {error.code}') from None
+
+
+def stable_version(tag, prefix=''):
+    match = re.fullmatch(re.escape(prefix) + r'v(\d+)\.(\d+)\.(\d+)', tag)
+    return tuple(map(int, match.groups())) if match else None
+
+
+def published_releases(repository):
+    result, page = [], 1
+    while True:
+        batch = api('GET', f'/releases?per_page=100&page={page}', repository=repository)
+        result.extend(r for r in batch if not r['draft'] and not r['prerelease'] and r.get('published_at'))
+        if len(batch) < 100:
+            return result
+        page += 1
+
+
+def latest_stable(releases, prefix=''):
+    tags = [r['tag_name'] for r in releases if stable_version(r['tag_name'], prefix) is not None]
+    if not tags:
+        raise RuntimeError(f'No published stable releases for {prefix or "server"}')
+    return max(tags, key=lambda tag: stable_version(tag, prefix))
+
+
+def ancestor(old, new):
+    result = subprocess.run(['git', 'merge-base', '--is-ancestor', old, new], capture_output=True)
+    if result.returncode not in (0, 1):
+        raise RuntimeError('Cannot establish upstream ancestry')
+    return result.returncode == 0
+
+
+def release_identity(old, caddy):
+    prefix = caddy + '-r3-dbby.'
+    previous = old['binary_version']
+    serial = int(previous[len(prefix):]) + 1 if previous.startswith(prefix) else 1
+    version = prefix + str(serial)
+    return {'binary_version': version, 'release_tag': 'caddy-' + version, 'image_tag': version}
+
+
+def outputs(**values):
+    with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as target:
+        for key, value in values.items():
+            if '\n' in str(value) or '\r' in str(value):
+                raise RuntimeError('Invalid workflow output')
+            target.write(f'{key}={value}\n')
+    print(json.dumps(values))
+
+
+def guard(lock):
+    if os.environ.get('GITHUB_REPOSITORY') != lock['repository']:
+        raise RuntimeError('Unexpected repository')
+    if os.environ.get('GITHUB_REF') != 'refs/heads/main':
+        raise RuntimeError('Updater/publication requires canonical main')
+    if os.environ.get('GITHUB_EVENT_NAME') not in ('schedule', 'workflow_dispatch'):
+        raise RuntimeError('Updater/publication requires schedule or workflow_dispatch')
+
+
+def push(branch):
+    auth = base64.b64encode(('x-access-token:' + os.environ['GH_TOKEN']).encode()).decode()
+    git('push', 'origin', 'HEAD:refs/heads/' + branch, env={**os.environ,
+        'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'http.https://github.com/.extraheader',
+        'GIT_CONFIG_VALUE_0': 'AUTHORIZATION: basic ' + auth})
+
+
+def commit(message):
+    git('add', '--all')
+    git('commit', '-m', message)
+    return git('rev-parse', 'HEAD')
+
+
+def fetch_tag(repository, tag, namespace):
+    ref = f'refs/upstream/{namespace}/{tag}'
+    git('fetch', '--no-tags', 'https://github.com/' + repository + '.git',
+        '+refs/tags/' + tag + ':' + ref)
+    return git('rev-parse', ref + '^{commit}')
+
+
+def apply_outline_delta(old, new):
+    paths = ['.', ':(top,exclude).github', ':(top,exclude)dobby']
+    patch = subprocess.check_output(['git', 'diff', '--binary', old, new, '--', *paths])
+    git('merge', '--strategy=ours', '--no-commit', '--no-ff', new)
+    if patch:
+        subprocess.run(['git', 'apply', '--3way', '--index'], input=patch, check=True)
+    commit(f'chore(upstream): integrate Outline master {new[:12]}')
+
+
+def raw(repository, revision, path):
+    url = f'https://raw.githubusercontent.com/{repository}/{revision}/{path}'
+    with urllib.request.urlopen(url, timeout=30) as response:
+        return response.read().decode()
+
+
+def go_tuple(version):
+    parts = tuple(map(int, version.removeprefix('go').split('.')))
+    return parts + (0,) * (3 - len(parts))
+
+
+def go_minimum(manifest):
+    match = re.search(r'^go ([\d.]+)$', manifest, re.M)
+    if not match:
+        raise RuntimeError('Missing upstream Go minimum')
+    return match.group(1)
+
+
+def select_go(current, minimum):
+    if go_tuple(current) >= go_tuple(minimum):
+        return current
+    with urllib.request.urlopen('https://go.dev/dl/?mode=json&include=all', timeout=30) as response:
+        releases = json.load(response)
+    family = go_tuple(minimum)[:2]
+    versions = [r['version'].removeprefix('go') for r in releases
+                if r.get('stable') and re.fullmatch(r'go\d+\.\d+\.\d+', r['version'])
+                and go_tuple(r['version'])[:2] == family and go_tuple(r['version']) >= go_tuple(minimum)]
+    if not versions:
+        raise RuntimeError('No published stable Go toolchain satisfies the candidate')
+    return max(versions, key=go_tuple)
+
+
+def image_digest(repository, tag):
+    token_url = 'https://auth.docker.io/token?' + urllib.parse.urlencode({
+        'service': 'registry.docker.io', 'scope': f'repository:{repository}:pull'})
+    with urllib.request.urlopen(token_url, timeout=30) as response:
+        token = json.load(response)['token']
+    request = urllib.request.Request(f'https://registry-1.docker.io/v2/{repository}/manifests/{tag}',
+        method='HEAD', headers={'Authorization': 'Bearer ' + token,
+        'Accept': 'application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json'})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        digest = response.headers.get('Docker-Content-Digest', '')
+    if not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
+        raise RuntimeError('Registry did not return a pinned image digest')
+    return digest
+
+
+def resolve_changes(lock, caddy_releases):
+    changes = {}
+    caddy_tag = latest_stable(caddy_releases)
+    if stable_version(caddy_tag) > stable_version(lock['caddy']['version']):
+        changes['caddy'] = (caddy_tag, fetch_tag(CADDY, caddy_tag, 'caddy'))
+    upstream = lock['upstream']
+    remote = git('ls-remote', '--exit-code',
+        'https://github.com/' + upstream['repository'] + '.git',
+        'refs/heads/' + upstream['branch'])
+    revision = remote.split()[0]
+    if not re.fullmatch(r'[0-9a-f]{40}', revision):
+        raise RuntimeError('Invalid Outline master revision')
+    if revision != upstream['commit']:
+        git('fetch', '--no-tags', 'https://github.com/' + upstream['repository'] + '.git', revision)
+        if not ancestor(upstream['commit'], revision):
+            raise RuntimeError('Outline master rewrote accepted ancestry; automatic update held')
+        changes['outline'] = revision
+    return changes
+
+
+def prepare():
+    lock = json.loads(LOCK.read_text())
+    guard(lock)
+    api('PUT', WORKFLOW + '/enable')
+    if git('status', '--porcelain'):
+        raise RuntimeError('Update checkout is dirty')
+    base = git('rev-parse', 'HEAD')
+    accepted_caddy = fetch_tag(CADDY, lock['caddy']['version'], 'caddy')
+    if accepted_caddy != lock['caddy']['commit']:
+        raise RuntimeError('Previously accepted Caddy tag moved')
+    changes = resolve_changes(lock, published_releases(CADDY))
+    if not changes:
+        tag = urllib.parse.quote(lock['release']['release_tag'], safe='')
+        release = api('GET', '/releases/tags/' + tag, missing=True)
+        mode = 'release' if release is None or release.get('draft') else 'none'
+        outputs(mode=mode, base=base, revision=base)
+        return
+    git('config', 'user.name', 'github-actions[bot]')
+    git('config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com')
+    branch = 'automation/upstream-' + base[:12]
+    outline_changed = 'outline' in changes
+    if outline_changed:
+        revision = changes['outline']
+        apply_outline_delta(lock['upstream']['commit'], revision)
+        lock['upstream']['commit'] = revision
+        lock['source']['upstream_base_commit'] = revision
+        lock['source']['outline_server_commit'] = revision
+        original = json.loads(subprocess.check_output([
+            'go', 'list', '-m', '-json', 'golang.getoutline.org/tunnel-server@' + revision],
+            text=True, env={**os.environ, 'GOWORK': 'off', 'GOTOOLCHAIN': 'auto'}))
+        lock['source']['outline_server_version'] = original['Version']
+    replacement = lock['source']['outline_server_replacement']
+    env = {**os.environ, 'GOWORK': 'off', 'GOTOOLCHAIN': 'auto'}
+    if outline_changed:
+        core = git('rev-parse', 'HEAD')
+        push(branch)  # Make the immutable core revision resolvable as a Go module.
+        info = json.loads(subprocess.check_output([
+            'go', 'list', '-m', '-json', 'github.com/' + lock['repository'] + '@' + core],
+            text=True, env=env))
+        replacement.update(commit=core, version=info['Version'])
+    if 'caddy' in changes:
+        tag, revision = changes['caddy']
+        lock['caddy'].update(version=tag, commit=revision)
+        runtime_tag = tag.removeprefix('v') + '-alpine'
+        lock['caddy']['runtime_image'] = 'caddy:' + runtime_tag + '@' + image_digest('library/caddy', runtime_tag)
+    minimum = max([go_minimum(Path('go.mod').read_text()),
+        go_minimum(Path('outlinecaddy/go.mod').read_text()),
+        go_minimum(raw(CADDY, lock['caddy']['commit'], 'go.mod'))], key=go_tuple)
+    version = select_go(lock['go']['version'], minimum)
+    if version != lock['go']['version']:
+        lock['go'].update(version=version, builder_image='golang:' + version + '-alpine@' + image_digest('library/golang', version + '-alpine'))
+    subprocess.run(['go', '-C', 'outlinecaddy', 'mod', 'edit',
+        '-go=' + version, '-toolchain=go' + version,
+        '-require=github.com/caddyserver/caddy/v2@' + lock['caddy']['version'],
+        '-require=golang.getoutline.org/tunnel-server@' + lock['source']['outline_server_version'],
+        '-replace=golang.getoutline.org/tunnel-server=' + replacement['module'] + '@' + replacement['version']], check=True, env=env)
+    subprocess.run(['go', '-C', 'outlinecaddy', 'mod', 'tidy'], check=True, env=env)
+    for component, module in [('core', 'golang.getoutline.org/sdk'), ('x', 'golang.getoutline.org/sdk/x')]:
+        info = json.loads(subprocess.check_output(['go', '-C', 'outlinecaddy', 'list', '-m', '-json', module], text=True, env=env))
+        if info.get('Replace'):
+            raise RuntimeError('SDK redirection is outside this server update policy')
+        lock['sdk'][component] = info['Version']
+    source = commit('chore(source): pin compiled core and Caddy inputs')
+    lock['source'].update(commit=source, tag=source)
+    lock['release'].update(release_identity(lock['release'], lock['caddy']['version']))
+    LOCK.write_text(json.dumps(lock, indent=2) + '\n')
+    revision = commit('chore(release): lock tested upstream candidate identities')
+    push(branch)
+    outputs(mode='update', base=base, revision=revision)
+
+
+def finish():
+    lock = json.loads(LOCK.read_text())
+    guard(lock)
+    base, revision = os.environ['BASE_SHA'], os.environ['CANDIDATE_SHA']
+    if not all(re.fullmatch(r'[0-9a-f]{40}', value) for value in (base, revision)):
+        raise RuntimeError('Invalid candidate/base commit')
+    passed = os.environ.get('VALIDATION_RESULT') == 'success' and os.environ.get('BUILD_RESULT') == 'success'
+    api('POST', '/statuses/' + revision, {'state': 'success' if passed else 'failure',
+        'context': CONTEXT, 'description': 'Core, extension, interoperability and native/container build gates',
+        'target_url': os.environ['GITHUB_SERVER_URL'] + '/' + lock['repository'] + '/actions/runs/' + os.environ['GITHUB_RUN_ID']})
+    if not passed:
+        raise RuntimeError('Required validation/build failed; main and publication held')
+    if api('GET', '/git/ref/heads/main')['object']['sha'] != base:
+        raise RuntimeError('Main advanced during validation; refusing acceptance/publication')
+    mode = os.environ['UPDATE_MODE']
+    git('fetch', 'origin', revision)
+    if mode == 'update':
+        if not ancestor(base, revision):
+            raise RuntimeError('Candidate does not descend from validated main')
+        api('PATCH', '/git/refs/heads/main', {'sha': revision, 'force': False})
+    elif mode != 'release' or revision != base:
+        raise RuntimeError('Invalid publication mode')
+    if api('GET', '/git/ref/heads/main')['object']['sha'] != revision:
+        raise RuntimeError('Accepted main readback differs')
+    print('Accepted tested canonical main ' + revision)
+
+
+if __name__ == '__main__':
+    try:
+        {'prepare': prepare, 'finish': finish}[sys.argv[1]]()
+    except (RuntimeError, subprocess.CalledProcessError) as error:
+        print(str(error), file=sys.stderr)
+        sys.exit(1)

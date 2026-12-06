@@ -1,0 +1,144 @@
+import importlib.util
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+PATH=Path(__file__).resolve().parents[1]/'upstream.py'
+spec=importlib.util.spec_from_file_location('server_upstream',PATH)
+u=importlib.util.module_from_spec(spec);spec.loader.exec_module(u)
+
+
+def lock():
+    return {'repository':'DobbyVPN/outline-server-dbby',
+        'caddy':{'version':'v2.11.9','commit':'c'*40},
+        'upstream':{'repository':'OutlineFoundation/tunnel-server','branch':'master','commit':'a'*40},
+        'release':{'binary_version':'v2.11.9-r3-dbby.1'}}
+
+
+class SelectionTests(unittest.TestCase):
+    def test_only_plain_published_stable_caddy_versions(self):
+        for tag in ['v2.11.9-rc1','v2.11.9-dbby','dev-26Dec06','outlinecaddy/v0.0.1','2.11.9']:
+            self.assertIsNone(u.stable_version(tag))
+        self.assertEqual(u.stable_version('v2.11.10'),(2,11,10))
+
+    def test_latest_release_uses_numeric_order(self):
+        releases=[{'tag_name':tag} for tag in ['v2.11.9','v2.11.10','v2.12.0-rc1']]
+        self.assertEqual(u.latest_stable(releases),'v2.11.10')
+
+    def test_outline_only_update_has_new_artifact_identity(self):
+        self.assertEqual(u.release_identity(lock()['release'],'v2.11.9')['binary_version'],'v2.11.9-r3-dbby.2')
+
+    def test_caddy_update_resets_component_serial(self):
+        self.assertEqual(u.release_identity(lock()['release'],'v2.12.0')['binary_version'],'v2.12.0-r3-dbby.1')
+
+    def test_no_change_does_not_prepare_source_or_publish(self):
+        with patch.object(u,'git',return_value='a'*40+'\trefs/heads/master') as git,patch.object(u,'fetch_tag') as fetch:
+            self.assertEqual(u.resolve_changes(lock(),[{'tag_name':'v2.11.9'}]),{})
+        fetch.assert_not_called()
+        self.assertIn('refs/heads/master',git.call_args.args)
+
+    def test_outline_master_commit_not_release_tag_is_selected(self):
+        with patch.object(u,'git',return_value='b'*40+'\trefs/heads/master'),patch.object(u,'ancestor',return_value=True):
+            self.assertEqual(u.resolve_changes(lock(),[{'tag_name':'v2.11.9'}]),{'outline':'b'*40})
+
+    def test_caddy_only_update_is_selected(self):
+        with patch.object(u,'git',return_value='a'*40+'\trefs/heads/master'),patch.object(u,'fetch_tag',return_value='d'*40):
+            self.assertEqual(u.resolve_changes(lock(),[{'tag_name':'v2.12.0'}]),{'caddy':('v2.12.0','d'*40)})
+
+    def test_both_changes_share_one_candidate(self):
+        with patch.object(u,'git',return_value='b'*40+'\trefs/heads/master'),patch.object(u,'fetch_tag',return_value='d'*40),patch.object(u,'ancestor',return_value=True):
+            self.assertEqual(set(u.resolve_changes(lock(),[{'tag_name':'v2.12.0'}])),{'caddy','outline'})
+
+    def test_upstream_history_rewrite_stops_acceptance(self):
+        with patch.object(u,'git',return_value='b'*40+'\trefs/heads/master'),patch.object(u,'ancestor',return_value=False):
+            with self.assertRaisesRegex(RuntimeError,'rewrote accepted ancestry'):
+                u.resolve_changes(lock(),[{'tag_name':'v2.11.9'}])
+
+    def test_invalid_remote_head_is_rejected(self):
+        with patch.object(u,'git',return_value='not-a-hash\trefs/heads/master'):
+            with self.assertRaisesRegex(RuntimeError,'Invalid Outline'):
+                u.resolve_changes(lock(),[{'tag_name':'v2.11.9'}])
+
+    def test_go_is_not_downgraded(self):
+        self.assertEqual(u.select_go('1.27.3','1.26.0'),'1.27.3')
+
+
+class AcceptanceTests(unittest.TestCase):
+    def run_finish(self,validation='success',build='success',main=None,mode='update'):
+        context=tempfile.TemporaryDirectory();self.addCleanup(context.cleanup)
+        file=Path(context.name)/'lock.json';file.write_text(json.dumps(lock()))
+        env={'GITHUB_REPOSITORY':lock()['repository'],'GITHUB_REF':'refs/heads/main',
+            'GITHUB_EVENT_NAME':'workflow_dispatch','BASE_SHA':'a'*40,'CANDIDATE_SHA':'b'*40,
+            'UPDATE_MODE':mode,'VALIDATION_RESULT':validation,'BUILD_RESULT':build,
+            'GITHUB_SERVER_URL':'https://github.com','GITHUB_RUN_ID':'123'}
+        calls=[]
+        def api(method,path,body=None,**kwargs):
+            calls.append((method,path,body))
+            if path=='/git/ref/heads/main':
+                return {'object':{'sha':main or ('b'*40 if any(c[0]=='PATCH' for c in calls) else 'a'*40)}}
+        with patch.object(u,'LOCK',file),patch.dict(os.environ,env,clear=False),patch.object(u,'api',side_effect=api),patch.object(u,'git',return_value=''),patch.object(u,'ancestor',return_value=True):
+            try:u.finish()
+            except RuntimeError as error:return calls,str(error)
+        return calls,None
+
+    def test_test_failure_marks_failed_and_holds_main(self):
+        calls,error=self.run_finish(validation='failure')
+        self.assertIn('validation/build failed',error)
+        self.assertEqual(calls[0][2]['state'],'failure')
+        self.assertFalse(any(c[0]=='PATCH' for c in calls))
+
+    def test_missing_image_build_holds_main(self):
+        calls,error=self.run_finish(build='skipped')
+        self.assertIsNotNone(error)
+        self.assertFalse(any(c[0]=='PATCH' for c in calls))
+
+    def test_main_advancement_holds_candidate(self):
+        calls,error=self.run_finish(main='c'*40)
+        self.assertIn('Main advanced',error)
+        self.assertFalse(any(c[0]=='PATCH' for c in calls))
+
+    def test_passing_exact_candidate_is_fast_forwarded(self):
+        calls,error=self.run_finish()
+        self.assertIsNone(error)
+        mutations=[c for c in calls if c[0]=='PATCH']
+        self.assertEqual(mutations,[('PATCH','/git/refs/heads/main',{'sha':'b'*40,'force':False})])
+
+    def test_non_main_release_context_is_rejected(self):
+        with patch.dict(os.environ,{'GITHUB_REPOSITORY':lock()['repository'],'GITHUB_REF':'refs/heads/maintenance/x','GITHUB_EVENT_NAME':'workflow_dispatch'}):
+            with self.assertRaisesRegex(RuntimeError,'canonical main'):u.guard(lock())
+
+
+class ThreeWayTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
+        self.repo=Path(self.temp.name);self.previous=Path.cwd();os.chdir(self.repo);self.addCleanup(os.chdir,self.previous)
+        u.git('init','-q');u.git('config','user.name','Policy test');u.git('config','user.email','test@example.invalid')
+        self.write('service/core.go','upstream core\n');self.write('outlinecaddy/handler.go','upstream adapter\n')
+        self.write('.github/workflows/test.yml','upstream workflow\n');self.write('dobby/owned','owned helper\n')
+        self.base=u.commit('base');u.git('branch','accepted',self.base)
+        self.write('service/core.go','new upstream core\n');self.write('.github/workflows/test.yml','replaced upstream workflow\n');self.new=u.commit('upstream')
+        u.git('checkout','-q','accepted')
+        self.write('outlinecaddy/dobby.go','retained packet adapter\n');self.ours=u.commit('Dobby patches')
+
+    def write(self,path,value):
+        target=self.repo/path;target.parent.mkdir(parents=True,exist_ok=True);target.write_text(value)
+
+    def test_three_way_keeps_owned_workflow_and_dobby_patch(self):
+        u.apply_outline_delta(self.base,self.new)
+        self.assertEqual((self.repo/'service/core.go').read_text(),'new upstream core\n')
+        self.assertEqual((self.repo/'.github/workflows/test.yml').read_text(),'upstream workflow\n')
+        self.assertTrue((self.repo/'outlinecaddy/dobby.go').exists())
+        self.assertTrue(u.ancestor(self.new,u.git('rev-parse','HEAD')))
+
+    def test_conflict_stops_without_a_new_commit(self):
+        self.write('service/core.go','Dobby conflicting repair\n');ours=u.commit('Dobby conflicting repair')
+        with self.assertRaises(subprocess.CalledProcessError):u.apply_outline_delta(self.base,self.new)
+        self.assertEqual(u.git('rev-parse','HEAD'),ours)
+        self.assertIn('service/core.go',u.git('diff','--name-only','--diff-filter=U'))
+
+
+if __name__=='__main__':unittest.main()

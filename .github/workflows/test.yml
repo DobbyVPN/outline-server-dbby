@@ -1,0 +1,59 @@
+name: Server source verification
+on:
+  push:
+    branches: [main, 'maintenance/**']
+  pull_request:
+    branches: [main]
+  workflow_call:
+    inputs:
+      revision:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  source:
+    name: Core and extension verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: dobby
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Load the single accepted build lock
+        id: lock
+        run: python3 release.py env
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ steps.lock.outputs.go_version }}
+          cache: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ steps.lock.outputs.source_sha }}
+          path: dobby/source
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Test release and updater policy
+        run: |
+          python3 -m unittest discover -s tests -v
+          for file in scripts/*.sh source/outlinecaddy/scripts/review.sh; do bash -n "$file"; done
+      - name: Verify source/core ancestry, scope and module origins
+        run: |
+          python3 scripts/verify-caddy-dbby-source-scope.py --source-dir source \
+            --source-tag "$SOURCE_TAG" --source-commit "$SOURCE_SHA" \
+            --upstream-base-commit "$UPSTREAM_BASE_SHA" --core-commit "$OUTLINE_SERVER_REPLACEMENT_SHA"
+          python3 scripts/verify-caddy-dbby-module-origins.py --source-dir source --output /tmp/module-origins.json
+      - name: Run core lifecycle and network tests through the production dependency graph
+        working-directory: dobby/source/outlinecaddy
+        run: go test -mod=readonly -race -count=1 -timeout=10m golang.getoutline.org/tunnel-server/service golang.getoutline.org/tunnel-server/net
+      - name: Run stock-client stream/packet/TLS interoperability and extension regressions
+        working-directory: dobby/source/outlinecaddy
+        run: bash scripts/review.sh
+      - name: Verify source remained unchanged
+        run: git -C source diff --exit-code

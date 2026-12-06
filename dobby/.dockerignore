@@ -1,0 +1,6 @@
+out
+.git
+source/.git
+source/dobby
+source/.github
+**/__pycache__

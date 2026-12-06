@@ -1,0 +1,47 @@
+{
+  "schema_version": 2,
+  "source": {
+    "repository": "DobbyVPN/outline-server-dbby",
+    "tag": "0bb87822ecffa102c9d4b6bb5785819d2fa93b86",
+    "commit": "0bb87822ecffa102c9d4b6bb5785819d2fa93b86",
+    "upstream_base_repository": "OutlineFoundation/tunnel-server",
+    "upstream_base_commit": "2606848229bf965ad3781ee38d033f6d0b9d3186",
+    "outline_server_module": "golang.getoutline.org/tunnel-server",
+    "outline_server_module_origin": "https://github.com/OutlineFoundation/tunnel-server",
+    "outline_server_version": "v1.9.3-rc2.0.20261105081328-2606848229bf",
+    "outline_server_commit": "2606848229bf965ad3781ee38d033f6d0b9d3186",
+    "outline_server_replacement": {
+      "module": "github.com/DobbyVPN/outline-server-dbby",
+      "module_origin": "https://github.com/DobbyVPN/outline-server-dbby",
+      "version": "v1.9.3-rc2.0.20261206214150-7db3b62e1b59",
+      "commit": "7db3b62e1b59d99c3346a349d4dd87c2e02012ce"
+    }
+  },
+  "caddy": {
+    "version": "v2.11.9",
+    "commit": "0d98caea58f794f88e709b1bef2880996a471bca",
+    "module_origin": "https://github.com/caddyserver/caddy",
+    "runtime_image": "caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
+  },
+  "go": {
+    "version": "1.27.3",
+    "builder_image": "golang:1.27.3-alpine@sha256:fa3d596898d9f126af7c01d14ee7597bab3f39cccf392ef36b69fe77cd681f18"
+  },
+  "release": {
+    "binary_version": "v2.11.9-r3-dbby.1",
+    "release_tag": "caddy-v2.11.9-r3-dbby.1",
+    "image_repository": "ghcr.io/dobbyvpn/outline-server-dbby",
+    "image_tag": "v2.11.9-r3-dbby.1",
+    "moving_image_tag": "latest-dbby"
+  },
+  "repository": "DobbyVPN/outline-server-dbby",
+  "sdk": {
+    "core": "v0.0.23",
+    "x": "v0.2.2"
+  },
+  "upstream": {
+    "repository": "OutlineFoundation/tunnel-server",
+    "branch": "master",
+    "commit": "2606848229bf965ad3781ee38d033f6d0b9d3186"
+  }
+}

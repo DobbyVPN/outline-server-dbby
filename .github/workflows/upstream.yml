@@ -1,0 +1,156 @@
+name: Caddy stable and Outline master updates
+on:
+  schedule:
+    - cron: '30 3 * * *'
+      timezone: Europe/Berlin
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: server-upstream
+  cancel-in-progress: false
+jobs:
+  prepare:
+    if: github.repository == 'DobbyVPN/outline-server-dbby' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    outputs:
+      mode: ${{ steps.update.outputs.mode }}
+      base: ${{ steps.update.outputs.base }}
+      revision: ${{ steps.update.outputs.revision }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Read current toolchain
+        id: go
+        run: python3 -c 'import json,os; print("version="+json.load(open("dobby/caddy-dbby.lock.json"))["go"]["version"],file=open(os.environ["GITHUB_OUTPUT"],"a"))'
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+          cache: false
+      - name: Prepare exact upstream candidate or resume its publication
+        id: update
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 dobby/upstream.py prepare
+  validation:
+    needs: prepare
+    if: needs.prepare.outputs.mode != 'none'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/test.yml
+    with:
+      revision: ${{ needs.prepare.outputs.revision }}
+  build:
+    needs: [prepare, validation]
+    if: needs.prepare.outputs.mode != 'none'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    defaults:
+      run:
+        working-directory: dobby
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.prepare.outputs.revision }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Load candidate build environment
+        id: lock
+        run: python3 release.py env
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ steps.lock.outputs.go_version }}
+          cache: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ steps.lock.outputs.source_sha }}
+          path: dobby/source
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4
+        with:
+          version: v0.37.2
+      - name: Build native artifact and four image platforms; verify native runtime and foreign metadata
+        run: scripts/qualify.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: server-release-${{ github.run_id }}
+          path: dobby/out/
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+  accept:
+    needs: [prepare, validation, build]
+    if: always() && needs.prepare.result == 'success' && needs.prepare.outputs.mode != 'none'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      statuses: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Accept only the exact tested candidate, without a PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CANDIDATE_SHA: ${{ needs.prepare.outputs.revision }}
+          BASE_SHA: ${{ needs.prepare.outputs.base }}
+          UPDATE_MODE: ${{ needs.prepare.outputs.mode }}
+          VALIDATION_RESULT: ${{ needs.validation.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+        run: python3 dobby/upstream.py finish
+  publish:
+    needs: [prepare, accept]
+    if: needs.prepare.outputs.mode != 'none'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      packages: write
+    defaults:
+      run:
+        working-directory: dobby
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.prepare.outputs.revision }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Load the accepted release environment
+        id: lock
+        run: python3 release.py env
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ steps.lock.outputs.go_version }}
+          cache: false
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          name: server-release-${{ github.run_id }}
+          path: dobby/out
+      - name: Install native registry-copy CLI
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends skopeo
+      - name: Prepare scoped registry authentication outside release artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import base64,json,os
+          path=os.path.join(os.environ['RUNNER_TEMP'],'registry-auth.json')
+          auth=base64.b64encode((os.environ['GITHUB_ACTOR']+':'+os.environ['GH_TOKEN']).encode()).decode()
+          with open(path,'w') as f:json.dump({'auths':{'ghcr.io':{'auth':auth}}},f)
+          os.chmod(path,0o600)
+          with open(os.environ['GITHUB_ENV'],'a') as f:print('REGISTRY_AUTH_FILE='+path,file=f)
+          PY
+      - name: Publish reviewed immutable native/image artifacts, then advance alias
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/publish.sh
+      - name: Remove registry credential file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/registry-auth.json"
