@@ -21,6 +21,8 @@ def load_environment():
     sha = source['commit']
     epoch = subprocess.check_output(['git', 'show', '-s', '--format=%ct', sha], text=True).strip()
     wrapper = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+    subprocess.run(['git', 'merge-base', '--is-ancestor', sha, wrapper], check=True)
+    subprocess.run(['git', 'merge-base', '--is-ancestor', replacement['commit'], sha], check=True)
     values = {
         'SOURCE_REPOSITORY': source['repository'], 'SOURCE_TAG': source['tag'], 'SOURCE_SHA': sha,
         'SOURCE_DATE_EPOCH': epoch,

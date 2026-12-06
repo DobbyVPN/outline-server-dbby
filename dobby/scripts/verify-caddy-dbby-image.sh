@@ -24,6 +24,25 @@ if [[ -z "$expected_replacement_version" ]]; then
   echo "OUTLINE_SERVER_REPLACEMENT_VERSION is required to verify image module provenance" >&2
   exit 1
 fi
+# The legacy Docker command/configuration contract applies to every platform.
+config_file="$(mktemp)"
+docker image inspect "$image" >"$config_file"
+python3 - "$config_file" <<'PYCODE'
+import json,sys
+from pathlib import Path
+image=json.loads(Path(sys.argv[1]).read_text())[0]
+c=image['Config']
+expected={'Entrypoint':['caddy'],'Cmd':['run','--config','/etc/caddy/config.json'],'WorkingDir':'/etc/caddy'}
+for key,value in expected.items():
+    if c.get(key)!=value:raise SystemExit('Docker contract differs: '+key)
+if c.get('User') not in (None,'','root','0'):raise SystemExit('Runtime user changed')
+if c.get('StopSignal') not in (None,'','SIGTERM','15'):raise SystemExit('Stop signal changed')
+if set(c.get('Volumes') or {})!={'/config','/data'}:raise SystemExit('Runtime volumes changed')
+if set(c.get('ExposedPorts') or {})!={'80/tcp','443/tcp','443/udp','2019/tcp'}:raise SystemExit('Exposed ports changed')
+env=dict(item.split('=',1) for item in c.get('Env',[]) if '=' in item)
+if env.get('XDG_CONFIG_HOME')!='/config' or env.get('XDG_DATA_HOME')!='/data':raise SystemExit('XDG directories changed')
+PYCODE
+rm -f "$config_file"
 # Foreign-platform images are inspected/extracted, never executed through emulation.
 if [[ "$platform" == linux/amd64 ]]; then
 actual_version="$(docker run --rm --platform "$platform" --entrypoint /usr/bin/caddy "$image" version)"
