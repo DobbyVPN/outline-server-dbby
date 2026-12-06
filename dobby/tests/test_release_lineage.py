@@ -19,8 +19,8 @@ class ReleaseLineageTests(unittest.TestCase):
         self.git('init','-q');self.git('config','user.name','Lineage test');self.git('config','user.email','test@example.invalid')
         (self.repo/'file').write_text('core\n');self.core=self.commit('core')
         self.git('branch','foreign',self.core)
-        (self.repo/'file').write_text('extension\n');self.source=self.commit('source')
-        (self.repo/'recipe').write_text('recipe\n');self.recipe=self.commit('recipe')
+        (self.repo/'outlinecaddy').mkdir();(self.repo/'outlinecaddy/source.go').write_text('extension\n');self.source=self.commit('source')
+        (self.repo/'dobby').mkdir();(self.repo/'dobby/recipe').write_text('recipe\n');self.recipe=self.commit('recipe')
         self.lock=json.loads((ROOT/'caddy-dbby.lock.json').read_text())
         self.lock['source'].update(commit=self.source,tag=self.source)
         self.lock['source']['outline_server_replacement'].update(commit=self.core,version='v0.0.0-20260101000000-'+self.core[:12])
@@ -40,6 +40,19 @@ class ReleaseLineageTests(unittest.TestCase):
         values=(self.repo/'environment').read_text()
         self.assertIn('SOURCE_SHA='+self.source,values)
         self.assertIn('WRAPPER_SHA='+self.recipe,values)
+
+    def test_runtime_changes_require_a_new_source_pin(self):
+        (self.repo/'outlinecaddy/source.go').write_text('unlocked runtime change\n')
+        self.commit('unlocked source')
+        with self.assertRaisesRegex(RuntimeError,'Source files changed after pinned source'):
+            self.invoke()
+
+    def test_root_changes_require_a_new_compiled_core_pin(self):
+        (self.repo/'file').write_text('unlocked core change\n')
+        source=self.commit('unlocked core')
+        self.lock['source'].update(commit=source,tag=source)
+        with self.assertRaisesRegex(RuntimeError,'Core files changed after pinned compiled-core'):
+            self.invoke()
 
     def test_unmerged_source_is_rejected(self):
         self.git('checkout','-q','foreign')

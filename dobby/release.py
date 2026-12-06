@@ -23,6 +23,14 @@ def load_environment():
     wrapper = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
     subprocess.run(['git', 'merge-base', '--is-ancestor', sha, wrapper], check=True)
     subprocess.run(['git', 'merge-base', '--is-ancestor', replacement['commit'], sha], check=True)
+    owned = ['.', ':(top,exclude)dobby', ':(top,exclude).github', ':(top,exclude).gitignore']
+    changed = subprocess.check_output(['git', 'diff', '--name-only', sha, wrapper, '--', *owned], text=True).strip()
+    if changed:
+        raise RuntimeError('Source files changed after pinned source commit: ' + changed)
+    core_paths = [*owned, ':(top,exclude)outlinecaddy']
+    changed = subprocess.check_output(['git', 'diff', '--name-only', replacement['commit'], sha, '--', *core_paths], text=True).strip()
+    if changed:
+        raise RuntimeError('Core files changed after pinned compiled-core commit: ' + changed)
     values = {
         'SOURCE_REPOSITORY': source['repository'], 'SOURCE_TAG': source['tag'], 'SOURCE_SHA': sha,
         'SOURCE_DATE_EPOCH': epoch,

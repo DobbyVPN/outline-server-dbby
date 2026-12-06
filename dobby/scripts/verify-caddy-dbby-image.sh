@@ -146,7 +146,8 @@ docker run --detach --name "$container_name" \
   --platform "$platform" \
   --publish 127.0.0.1::8443 \
   --mount "type=bind,src=$smoke_dir,dst=/smoke,readonly" \
-  "$image" run --config /smoke/config.json >/dev/null
+  --mount "type=bind,src=$smoke_dir/config.json,dst=/etc/caddy/config.json,readonly" \
+  "$image" >/dev/null
 
 published_port="$(docker port "$container_name" 8443/tcp | sed 's/.*://')"
 if [[ ! "$published_port" =~ ^[0-9]+$ ]]; then
