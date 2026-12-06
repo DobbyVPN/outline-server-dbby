@@ -2,8 +2,8 @@
   "schema_version": 2,
   "source": {
     "repository": "DobbyVPN/outline-server-dbby",
-    "tag": "0bb87822ecffa102c9d4b6bb5785819d2fa93b86",
-    "commit": "0bb87822ecffa102c9d4b6bb5785819d2fa93b86",
+    "tag": "cde23bbaf3133500559f2f460b2f24ab3fe22b3c",
+    "commit": "cde23bbaf3133500559f2f460b2f24ab3fe22b3c",
     "upstream_base_repository": "OutlineFoundation/tunnel-server",
     "upstream_base_commit": "2606848229bf965ad3781ee38d033f6d0b9d3186",
     "outline_server_module": "golang.getoutline.org/tunnel-server",
