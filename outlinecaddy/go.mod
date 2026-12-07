@@ -13,7 +13,7 @@ require (
 	github.com/shadowsocks/go-shadowsocks2 v0.1.5
 	github.com/stretchr/testify v1.12.1
 	go.uber.org/zap v1.28.0
-	golang.getoutline.org/sdk v0.0.23
+	golang.getoutline.org/sdk v0.1.0
 	golang.getoutline.org/sdk/x v0.2.2
 	golang.getoutline.org/tunnel-server v1.9.3-rc2.0.20261105081328-2606848229bf
 )
@@ -129,6 +129,7 @@ require (
 	github.com/spf13/pflag v1.0.10 // indirect
 	github.com/tailscale/go-winio v0.0.0-20231025203758-c4f33415bf55 // indirect
 	github.com/tailscale/tscert v0.0.0-20251216020129-aea342f6d747 // indirect
+	github.com/tarantool/go-gostcrypto v0.1.1-0.20260728125122-3791d459e0c3 // indirect
 	github.com/things-go/go-socks5 v0.1.1 // indirect
 	github.com/urfave/cli v1.22.17 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
@@ -190,4 +191,6 @@ require (
 	howett.net/plist v1.0.1 // indirect
 )
 
-replace golang.getoutline.org/tunnel-server => github.com/DobbyVPN/outline-server-dbby v1.9.3-rc2.0.20261206214150-7db3b62e1b59
+replace golang.getoutline.org/tunnel-server => github.com/DobbyVPN/outline-server-dbby v1.9.3-rc2.0.20261207074413-f304b300f624
+
+replace golang.getoutline.org/sdk => github.com/DobbyVPN/outline-sdk-dbby v0.1.0-dbby.1

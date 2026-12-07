@@ -25,6 +25,7 @@ TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/outline-caddy-review.XXXXXX")"
 trap 'rm -rf "${TEMP_DIR}"' EXIT
 RELEASED_CLIENT="${TEMP_DIR}/compat-released"
 STOCK_CLIENT="${TEMP_DIR}/compat-stock"
+GOST_CLIENT="${TEMP_DIR}/compat-gost"
 CADDY_BINARY="${TEMP_DIR}/caddy"
 
 echo "review: building isolated compatibility clients with Go 1.25.5"
@@ -32,15 +33,21 @@ echo "review: building isolated compatibility clients with Go 1.25.5"
 	cd "${CLIENT_DIR}"
 	GOTOOLCHAIN=go1.25.5 "${GO_BIN}" build -mod=readonly -o "${RELEASED_CLIENT}" .
 	GOTOOLCHAIN=go1.25.5 "${GO_BIN}" build -mod=readonly -modfile=go.stock.mod -o "${STOCK_CLIENT}" .
+	GOTOOLCHAIN=go1.25.5 "${GO_BIN}" build -mod=readonly -modfile=go.gost.mod -o "${GOST_CLIENT}" .
 )
 
 RELEASED_INFO="$("${GO_BIN}" version -m "${RELEASED_CLIENT}")"
 STOCK_INFO="$("${GO_BIN}" version -m "${STOCK_CLIENT}")"
+GOST_INFO="$("${GO_BIN}" version -m "${GOST_CLIENT}")"
 module_version() {
 	local build_info="$1"
 	local module_path="$2"
 	awk -v module_path="${module_path}" '$1 == "dep" && $2 == module_path { print $3; exit }' <<<"${build_info}"
 }
+if ! grep -Eq '=>[[:space:]]+github.com/DobbyVPN/outline-sdk-dbby[[:space:]]+v0.1.0-dbby.1([[:space:]]|$)' <<<"${GOST_INFO}" || [[ "$(module_version "${GOST_INFO}" golang.getoutline.org/sdk/x)" != "v0.2.2" ]]; then
+	echo "review: GOST compatibility client does not select the published core SDK and stock x" >&2
+	exit 1
+fi
 RELEASED_GO="$(awk 'NR == 1 { print $2; exit }' <<<"${RELEASED_INFO}")"
 STOCK_GO="$(awk 'NR == 1 { print $2; exit }' <<<"${STOCK_INFO}")"
 if [[ "${RELEASED_GO}" != "go1.25.5" || "$(module_version "${RELEASED_INFO}" golang.getoutline.org/sdk)" != "v0.1.0-rc1" || "$(module_version "${RELEASED_INFO}" golang.getoutline.org/sdk/x)" != "v0.0.9-alpha.1" ]]; then
@@ -69,6 +76,7 @@ echo "review: running serial Caddy compatibility and race tests"
 	cd "${MODULE_DIR}"
 	OUTLINE_COMPAT_RELEASED_CLIENT="${RELEASED_CLIENT}" \
 	OUTLINE_COMPAT_STOCK_CLIENT="${STOCK_CLIENT}" \
+	OUTLINE_COMPAT_GOST_CLIENT="${GOST_CLIENT}" \
 	GOTOOLCHAIN=local "${GO_BIN}" test -mod=readonly -race -count=1 -timeout=30m -tags=integration -v ./...
 )
 

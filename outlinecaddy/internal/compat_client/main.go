@@ -40,13 +40,15 @@ import (
 )
 
 func main() {
-	mode := flag.String("mode", "packet", "packet or http3")
+	mode := flag.String("mode", "packet", "packet, http3, stream, or ss")
 	wssURL := flag.String("wss-url", "", "packet WebSocket URL")
 	serverName := flag.String("server-name", "tunnel.test", "TLS server name")
 	outerTLSVersion := flag.String("outer-tls-version", "", "outer TLS version: 1.2 or 1.3")
 	caFile := flag.String("ca-file", "", "PEM certificate used to trust local test servers")
 	certFile := flag.String("cert-file", "", "test HTTP/3 server certificate")
 	keyFile := flag.String("key-file", "", "test HTTP/3 server private key")
+	method := flag.String("method", "chacha20-ietf-poly1305", "Shadowsocks cipher")
+	ssAddress := flag.String("ss-address", "", "native Shadowsocks TCP address")
 	secret := flag.String("secret", "local compatibility test key", "test Shadowsocks secret")
 	target := flag.String("target", "", "UDP echo server address for packet mode")
 	transferBytes := flag.Int("transfer-bytes", 50*1024*1024, "HTTP/3 response size")
@@ -54,21 +56,24 @@ func main() {
 	operationTimeout := flag.Duration("timeout", 5*time.Minute, "maximum time for one compatibility run")
 	flag.Parse()
 
-	if *wssURL == "" || *caFile == "" {
+	if *mode != "ss" && (*wssURL == "" || *caFile == "") {
 		fatalf("wss-url and ca-file are required")
 	}
-	if *mode == "packet" && *target == "" {
+	if (*mode == "packet" || *mode == "stream" || *mode == "ss") && *target == "" {
 		fatalf("target is required in packet mode")
 	}
 	if *mode == "http3" && (*certFile == "" || *keyFile == "") {
 		fatalf("cert-file and key-file are required in http3 mode")
 	}
-	if err := run(*mode, *wssURL, *serverName, *outerTLSVersion, *caFile, *certFile, *keyFile, *secret, *target, *transferBytes, *repetitions, *operationTimeout); err != nil {
+	if err := run(*method, *ssAddress, *mode, *wssURL, *serverName, *outerTLSVersion, *caFile, *certFile, *keyFile, *secret, *target, *transferBytes, *repetitions, *operationTimeout); err != nil {
 		fatalf("%v", err)
 	}
 }
 
-func run(mode, wssURL, serverName, outerTLSVersion, caFile, certFile, keyFile, secret, target string, transferBytes, repetitions int, operationTimeout time.Duration) error {
+func run(method, ssAddress, mode, wssURL, serverName, outerTLSVersion, caFile, certFile, keyFile, secret, target string, transferBytes, repetitions int, operationTimeout time.Duration) error {
+	if mode == "ss" {
+		return runStream(method, ssAddress, "", nil, secret, target, operationTimeout)
+	}
 	caPEM, err := os.ReadFile(caFile)
 	if err != nil {
 		return err
@@ -88,6 +93,9 @@ func run(mode, wssURL, serverName, outerTLSVersion, caFile, certFile, keyFile, s
 		tlsConfig.MinVersion, tlsConfig.MaxVersion = tls.VersionTLS13, tls.VersionTLS13
 	default:
 		return fmt.Errorf("unsupported outer TLS version %q", outerTLSVersion)
+	}
+	if mode == "stream" {
+		return runStream(method, "", wssURL, tlsConfig, secret, target, operationTimeout)
 	}
 	parsedURL, err := url.Parse(wssURL)
 	if err != nil {
@@ -116,7 +124,7 @@ func run(mode, wssURL, serverName, outerTLSVersion, caFile, certFile, keyFile, s
 	if err != nil {
 		return fmt.Errorf("connect packet WebSocket: %w", err)
 	}
-	key, err := shadowsocks.NewEncryptionKey("chacha20-ietf-poly1305", secret)
+	key, err := shadowsocks.NewEncryptionKey(method, secret)
 	if err != nil {
 		_ = streamConn.Close()
 		return err
@@ -258,4 +266,62 @@ func http3TLSConfig(outer *tls.Config) *tls.Config {
 func fatalf(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, format+"\n", args...)
 	os.Exit(1)
+}
+
+// runStream uses the same isolated SDK build for native and WebSocket SS.
+func runStream(method, address, wssURL string, tlsConfig *tls.Config, secret, target string, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	endpoint := transport.FuncStreamEndpoint(func(ctx context.Context) (transport.StreamConn, error) {
+		var dialer net.Dialer
+		conn, err := dialer.DialContext(ctx, "tcp", address)
+		if err != nil {
+			return nil, err
+		}
+		return conn.(*net.TCPConn), nil
+	})
+	if wssURL != "" {
+		parsed, err := url.Parse(wssURL)
+		if err != nil {
+			return err
+		}
+		address = parsed.Host
+		connect, err := sdkws.NewStreamEndpoint(wssURL, endpoint, sdkws.WithTLSConfig(tlsConfig))
+		if err != nil {
+			return err
+		}
+		endpoint = connect
+	}
+	conn, err := endpoint(ctx)
+	if err != nil {
+		return fmt.Errorf("connect stream: %w", err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
+		return err
+	}
+	key, err := shadowsocks.NewEncryptionKey(method, secret)
+	if err != nil {
+		return err
+	}
+	payload := make([]byte, 65536)
+	for i := range payload {
+		payload[i] = byte(i*31 + 7)
+	}
+	destination := socks.ParseAddr(target)
+	if destination == nil {
+		return fmt.Errorf("invalid target")
+	}
+	if _, err := shadowsocks.NewWriter(conn, key).Write(append(destination, payload...)); err != nil {
+		return err
+	}
+	response := make([]byte, len(payload))
+	if _, err := io.ReadFull(shadowsocks.NewReader(conn, key), response); err != nil {
+		return err
+	}
+	if !bytes.Equal(response, payload) {
+		return fmt.Errorf("stream body mismatch")
+	}
+	fmt.Printf("verified stream %d bytes sha256=%x\n", len(payload), sha256.Sum256(payload))
+	return nil
 }
