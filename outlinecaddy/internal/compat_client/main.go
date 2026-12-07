@@ -229,6 +229,7 @@ func verifyHTTP3(tunnel net.PacketConn, serverName, certFile, keyFile string, tl
 	client := &http.Client{Transport: transport, Timeout: 4 * time.Minute}
 	url := "https://" + serverName + ":" + fmt.Sprint(remote.Port) + "/payload"
 	for i := 0; i < repetitions; i++ {
+		started := time.Now()
 		response, err := client.Get(url)
 		if err != nil {
 			return fmt.Errorf("HTTP/3 request %d: %w", i+1, err)
@@ -241,7 +242,7 @@ func verifyHTTP3(tunnel net.PacketConn, serverName, certFile, keyFile string, tl
 		n, copyErr := io.Copy(hash, response.Body)
 		closeErr := response.Body.Close()
 		if copyErr != nil {
-			return fmt.Errorf("read HTTP/3 response %d: %w", i+1, copyErr)
+			return fmt.Errorf("read HTTP/3 response %d after %d/%d bytes in %s: %w", i+1, n, transferBytes, time.Since(started).Round(time.Millisecond), copyErr)
 		}
 		if closeErr != nil {
 			return closeErr
@@ -250,6 +251,7 @@ func verifyHTTP3(tunnel net.PacketConn, serverName, certFile, keyFile string, tl
 			return fmt.Errorf("HTTP/3 response %d integrity mismatch: got %d bytes", i+1, n)
 		}
 		fmt.Printf("verified HTTP/3 transfer %d/%d: %d bytes sha256=%x\n", i+1, repetitions, n, want)
+		fmt.Printf("HTTP/3 transfer elapsed: %s\n", time.Since(started).Round(time.Millisecond))
 	}
 	return nil
 }

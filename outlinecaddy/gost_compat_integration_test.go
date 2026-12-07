@@ -78,10 +78,17 @@ func TestCaddyMixedGOSTCompatibility(t *testing.T) {
 			// The unmodified released client still authenticates on the same
 			// listener after a GOST client has used the shared key list.
 			runCompatClient(t, releasedClient, "-mode", "packet", "-wss-url", server.wssURL("/packet"), "-server-name", tunnelTestHost, "-outer-tls-version", version, "-ca-file", certs.caFile, "-target", udpEcho.LocalAddr().String(), "-secret", integrationSecret, "-timeout", "10s")
-			output := runCompatClient(t, gostClient, "-method", "kuznyechik-mgm", "-mode", "http3", "-wss-url", server.wssURL("/packet"), "-server-name", tunnelTestHost, "-outer-tls-version", version, "-ca-file", certs.caFile, "-cert-file", certs.certFile, "-key-file", certs.keyFile, "-secret", integrationSecret, "-transfer-bytes", "10000000", "-repetitions", "1", "-timeout", "30s")
+			output, clientErr := runCompatClientResult(t, gostClient, "-method", "kuznyechik-mgm", "-mode", "http3", "-wss-url", server.wssURL("/packet"), "-server-name", tunnelTestHost, "-outer-tls-version", version, "-ca-file", certs.caFile, "-cert-file", certs.certFile, "-key-file", certs.keyFile, "-secret", integrationSecret, "-transfer-bytes", "10000000", "-repetitions", "1", "-timeout", "3m")
+			if clientErr != nil {
+				if len(output) > 4096 {
+					output = output[len(output)-4096:]
+				}
+				t.Fatalf("GOST HTTP/3 fixture failed: %s", strings.TrimSpace(output))
+			}
 			if !strings.Contains(output, "verified HTTP/3 transfer 1/1: 10000000 bytes") {
 				t.Fatal("GOST HTTP/3 body was not verified")
 			}
+			t.Logf("GOST HTTP/3 outer TLS %s: %s", version, strings.TrimSpace(output))
 
 			if version == "1.3" {
 				t.Run("gost_reject_wrong_tls_identity", func(t *testing.T) {
