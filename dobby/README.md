@@ -8,7 +8,7 @@ retains SDK/x v0.2.2, QUIC v0.64.1 and qpack v0.6.0.
 
 ## Updates
 
-At 03:30 Europe/Berlin, GitHub Actions checks published stable Caddy releases
+At 03:30 Europe/Berlin, GitHub Actions checks published stable Caddy releases,
 the exact OutlineFoundation/tunnel-server master commit, and published stable
 Dobby core SDK releases (root v*-dbby.* tags; x releases are separate). A change to any
 prepares one candidate, retaining Dobby code with Git three-way integration.
