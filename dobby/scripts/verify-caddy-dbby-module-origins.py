@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from caddy_dbby_module_info import ModuleInfoError, verify_go_list_module
+from caddy_dbby_sdk import graph_modules, verify_modules as verify_sdk_modules
 
 
 def load_json_stream(raw: str) -> list[dict[str, Any]]:
@@ -66,6 +67,8 @@ def main() -> None:
         raise SystemExit("Outline Caddy source commit must be a full lowercase Git SHA")
 
     env = {**os.environ, "GOWORK": "off", "GOTOOLCHAIN": "local"}
+    sdk_info = verify_sdk_modules(graph_modules(module_dir), lock)
+    sdk = lock['sdk']['core_replacement']
     effective_module = json.loads(
         subprocess.check_output(
             ["go", "list", "-m", "-json", original_module],
@@ -89,6 +92,7 @@ def main() -> None:
         ("github.com/caddyserver/caddy/v2", caddy["version"]),
         (original_module, original_version),
         (replacement_module, replacement_version),
+        (sdk['module'], sdk['version']),
     ]
     with tempfile.TemporaryDirectory(prefix="outline-caddy-module-origins-") as temp_name:
         isolated_module = Path(temp_name)
@@ -105,6 +109,12 @@ def main() -> None:
     by_path = {record.get("Path"): record for record in load_json_stream(download_json)}
 
     expected = [
+        {
+            "role": "core_sdk_replacement",
+            "path": sdk['module'], "version": sdk['version'],
+            "origin": sdk['module_origin'], "commit": sdk['commit'],
+            "ref": 'refs/tags/' + sdk['version'],
+        },
         {
             "role": "caddy",
             "path": "github.com/caddyserver/caddy/v2",
@@ -172,6 +182,7 @@ def main() -> None:
             },
         },
         "verified_modules": verified,
+        "sdk": sdk_info,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")

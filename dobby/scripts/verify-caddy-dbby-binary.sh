@@ -47,13 +47,6 @@ printf '%s\n' "$go_info" | python3 "$(dirname "$0")/caddy_dbby_module_info.py" \
   --version "$expected_server_version" \
   --replacement-module "$expected_replacement_module" \
   --replacement-version "$expected_replacement_version"
-MODULE_INFO_DIRECTORY="$(dirname "$0")" GO_BUILD_INFO="$go_info" python3 - <<'PYCODE'
-import os,sys
-sys.path.insert(0, os.environ['MODULE_INFO_DIRECTORY'])
-from caddy_dbby_module_info import parse_go_version_m
-versions={item['path']:item['version'] for item in parse_go_version_m(os.environ['GO_BUILD_INFO'])}
-for module,expected in [('golang.getoutline.org/sdk',os.environ['OUTLINE_SDK_VERSION']),('golang.getoutline.org/sdk/x',os.environ['OUTLINE_SDK_X_VERSION'])]:
-    if versions.get(module)!=expected:raise SystemExit('SDK binary pin differs: '+module)
-PYCODE
+printf '%s\n' "$go_info" | python3 "$(dirname "$0")/caddy_dbby_sdk.py" --lockfile "$LOCKFILE_PATH"
 
 echo "static binary version, Caddy module, original Outline requirement, effective fork replacement, and plugin registrations verified"

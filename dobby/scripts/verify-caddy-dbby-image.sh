@@ -71,6 +71,7 @@ cleanup_extracted_binary() {
 trap cleanup_extracted_binary EXIT
 docker cp "$image_container:/usr/bin/caddy" "$binary_file"
 build_info="$(go version -m "$binary_file")"
+printf '%s\n' "$build_info" | python3 "$(dirname "$0")/caddy_dbby_sdk.py" --lockfile "$LOCKFILE_PATH"
 expected_arch="${platform#linux/}"
 expected_arch="${expected_arch%%/*}"
 grep -Fq "GOARCH=$expected_arch" <<<"$build_info"

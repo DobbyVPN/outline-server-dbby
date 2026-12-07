@@ -16,7 +16,8 @@ def lock():
     return {'repository':'DobbyVPN/outline-server-dbby',
         'caddy':{'version':'v2.11.9','commit':'c'*40},
         'upstream':{'repository':'OutlineFoundation/tunnel-server','branch':'master','commit':'a'*40},
-        'release':{'binary_version':'v2.11.9-r3-dbby.1'}}
+        'release':{'binary_version':'v2.11.9-r3-dbby.1'},
+        'sdk':{'core':'v0.1.0','core_replacement':{'version':'v0.1.0-dbby.1','commit':'f'*40}}}
 
 
 class SelectionTests(unittest.TestCase):
@@ -37,31 +38,46 @@ class SelectionTests(unittest.TestCase):
 
     def test_no_change_does_not_prepare_source_or_publish(self):
         with patch.object(u,'git',return_value='a'*40+'\trefs/heads/master') as git,patch.object(u,'fetch_tag') as fetch:
-            self.assertEqual(u.resolve_changes(lock(),[{'tag_name':'v2.11.9'}]),{})
+            self.assertEqual(u.resolve_changes(lock(),[{'tag_name':'v2.11.9'}],[{'tag_name':'v0.1.0-dbby.1'}]),{})
         fetch.assert_not_called()
         self.assertIn('refs/heads/master',git.call_args.args)
 
     def test_outline_master_commit_not_release_tag_is_selected(self):
         with patch.object(u,'git',return_value='b'*40+'\trefs/heads/master'),patch.object(u,'ancestor',return_value=True):
-            self.assertEqual(u.resolve_changes(lock(),[{'tag_name':'v2.11.9'}]),{'outline':'b'*40})
+            self.assertEqual(u.resolve_changes(lock(),[{'tag_name':'v2.11.9'}],[{'tag_name':'v0.1.0-dbby.1'}]),{'outline':'b'*40})
 
     def test_caddy_only_update_is_selected(self):
         with patch.object(u,'git',return_value='a'*40+'\trefs/heads/master'),patch.object(u,'fetch_tag',return_value='d'*40):
-            self.assertEqual(u.resolve_changes(lock(),[{'tag_name':'v2.12.0'}]),{'caddy':('v2.12.0','d'*40)})
+            self.assertEqual(u.resolve_changes(lock(),[{'tag_name':'v2.12.0'}],[{'tag_name':'v0.1.0-dbby.1'}]),{'caddy':('v2.12.0','d'*40)})
 
     def test_both_changes_share_one_candidate(self):
         with patch.object(u,'git',return_value='b'*40+'\trefs/heads/master'),patch.object(u,'fetch_tag',return_value='d'*40),patch.object(u,'ancestor',return_value=True):
-            self.assertEqual(set(u.resolve_changes(lock(),[{'tag_name':'v2.12.0'}])),{'caddy','outline'})
+            self.assertEqual(set(u.resolve_changes(lock(),[{'tag_name':'v2.12.0'}],[{'tag_name':'v0.1.0-dbby.1'}])),{'caddy','outline'})
+
+    def test_core_sdk_release_is_an_independent_update(self):
+        releases=[{'tag_name':'v0.1.0-dbby.1'},{'tag_name':'v0.1.0-dbby.2'},{'tag_name':'x/v0.3.0-dbby.9'}]
+        with patch.object(u,'git',return_value='a'*40+'\trefs/heads/master'),patch.object(u,'fetch_tag',return_value='f'*40) as fetch:
+            self.assertEqual(u.resolve_changes(lock(),[{'tag_name':'v2.11.9'}],releases),{'sdk':('v0.1.0-dbby.2','f'*40)})
+        fetch.assert_called_once_with(u.SDK,'v0.1.0-dbby.2','sdk')
+
+    def test_sdk_release_order_uses_numeric_base_and_dobby_revision(self):
+        releases=[{'tag_name':tag} for tag in ['v0.1.0-dbby.9','v0.1.0-dbby.10','v0.2.0-dbby.1','x/v0.3.0-dbby.20','v0.2.0-rc1-dbby.2']]
+        self.assertEqual(u.latest_sdk(releases),'v0.2.0-dbby.1')
+
+    def test_x_only_release_does_not_upgrade_core_or_transport(self):
+        with patch.object(u,'git',return_value='a'*40+'\trefs/heads/master'),patch.object(u,'fetch_tag') as fetch:
+            self.assertEqual(u.resolve_changes(lock(),[{'tag_name':'v2.11.9'}],[{'tag_name':'v0.1.0-dbby.1'},{'tag_name':'x/v0.3.0-dbby.99'}]),{})
+        fetch.assert_not_called()
 
     def test_upstream_history_rewrite_stops_acceptance(self):
         with patch.object(u,'git',return_value='b'*40+'\trefs/heads/master'),patch.object(u,'ancestor',return_value=False):
             with self.assertRaisesRegex(RuntimeError,'rewrote accepted ancestry'):
-                u.resolve_changes(lock(),[{'tag_name':'v2.11.9'}])
+                u.resolve_changes(lock(),[{'tag_name':'v2.11.9'}],[{'tag_name':'v0.1.0-dbby.1'}])
 
     def test_invalid_remote_head_is_rejected(self):
         with patch.object(u,'git',return_value='not-a-hash\trefs/heads/master'):
             with self.assertRaisesRegex(RuntimeError,'Invalid Outline'):
-                u.resolve_changes(lock(),[{'tag_name':'v2.11.9'}])
+                u.resolve_changes(lock(),[{'tag_name':'v2.11.9'}],[{'tag_name':'v0.1.0-dbby.1'}])
 
     def test_upstream_toolchain_patch_requirement_is_honored(self):
         self.assertEqual(u.go_minimum('go 1.27.0\ntoolchain go1.27.4\n'),'1.27.4')
@@ -125,7 +141,7 @@ class ThreeWayTests(unittest.TestCase):
         self.base=u.commit('base');u.git('branch','accepted',self.base)
         self.write('service/core.go','new upstream core\n');self.write('.github/workflows/test.yml','replaced upstream workflow\n');self.new=u.commit('upstream')
         u.git('checkout','-q','accepted')
-        self.write('outlinecaddy/dobby.go','retained packet adapter\n');self.ours=u.commit('Dobby patches')
+        self.write('outlinecaddy/dobby.go','retained packet adapter\n');self.write('go.mod','module example.invalid/test\n\ngo 1.25.0\nreplace golang.getoutline.org/sdk => github.com/DobbyVPN/outline-sdk-dbby v0.1.0-dbby.1\n');self.ours=u.commit('Dobby patches')
 
     def write(self,path,value):
         target=self.repo/path;target.parent.mkdir(parents=True,exist_ok=True);target.write_text(value)
@@ -135,6 +151,7 @@ class ThreeWayTests(unittest.TestCase):
         self.assertEqual((self.repo/'service/core.go').read_text(),'new upstream core\n')
         self.assertEqual((self.repo/'.github/workflows/test.yml').read_text(),'upstream workflow\n')
         self.assertTrue((self.repo/'outlinecaddy/dobby.go').exists())
+        self.assertIn('github.com/DobbyVPN/outline-sdk-dbby v0.1.0-dbby.1',(self.repo/'go.mod').read_text())
         self.assertTrue(u.ancestor(self.new,u.git('rev-parse','HEAD')))
 
     def test_same_upstream_inputs_reproduce_the_same_candidate_commit(self):

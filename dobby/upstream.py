@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Follow stable Caddy releases and Outline master, retaining tested Dobby patches."""
+"""Follow stable Caddy, Outline master and published Dobby core SDK releases."""
 import base64
 import datetime as dt
 import json
@@ -17,6 +17,7 @@ CONTEXT = 'Server verification'
 WORKFLOW = '/actions/workflows/upstream.yml'
 OUTLINE = 'OutlineFoundation/tunnel-server'
 CADDY = 'caddyserver/caddy'
+SDK = 'DobbyVPN/outline-sdk-dbby'
 
 
 def git(*args, data=None, env=None):
@@ -60,6 +61,36 @@ def latest_stable(releases, prefix=''):
     if not tags:
         raise RuntimeError(f'No published stable releases for {prefix or "server"}')
     return max(tags, key=lambda tag: stable_version(tag, prefix))
+
+
+def sdk_version(tag):
+    match = re.fullmatch(r'v(\d+)\.(\d+)\.(\d+)-dbby\.(\d+)', tag)
+    return tuple(map(int, match.groups())) if match else None
+
+
+def latest_sdk(releases):
+    tags = [r['tag_name'] for r in releases if sdk_version(r['tag_name']) is not None]
+    if not tags:
+        raise RuntimeError('No published stable Dobby core SDK release')
+    return max(tags, key=sdk_version)
+
+
+def apply_sdk_pin(lock, directory):
+    """The consuming module owns replacements; dependency replaces do not propagate."""
+    sdk = lock['sdk']; replacement = sdk['core_replacement']
+    subprocess.run(['go', '-C', str(directory), 'mod', 'edit',
+        '-require=golang.getoutline.org/sdk@' + sdk['core'],
+        '-replace=golang.getoutline.org/sdk=' + replacement['module'] + '@' + replacement['version']], check=True)
+
+
+def record_sdk_graph(lock):
+    """Keep the chosen core fork while following upstream stock transport inputs."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent / 'scripts'))
+    from caddy_dbby_sdk import graph_modules, verify_modules, TRANSPORTS
+    modules = graph_modules('outlinecaddy')
+    for field, path in TRANSPORTS.items():
+        lock['sdk'][field] = next(m['version'] for m in modules if m['path'] == path)
+    verify_modules(modules, lock)
 
 
 def ancestor(old, new):
@@ -182,11 +213,14 @@ def image_digest(repository, tag):
     return digest
 
 
-def resolve_changes(lock, caddy_releases):
+def resolve_changes(lock, caddy_releases, sdk_releases):
     changes = {}
     caddy_tag = latest_stable(caddy_releases)
     if stable_version(caddy_tag) > stable_version(lock['caddy']['version']):
         changes['caddy'] = (caddy_tag, fetch_tag(CADDY, caddy_tag, 'caddy'))
+    sdk_tag = latest_sdk(sdk_releases)
+    if sdk_version(sdk_tag) > sdk_version(lock['sdk']['core_replacement']['version']):
+        changes['sdk'] = (sdk_tag, fetch_tag(SDK, sdk_tag, 'sdk'))
     upstream = lock['upstream']
     remote = git('ls-remote', '--exit-code',
         'https://github.com/' + upstream['repository'] + '.git',
@@ -212,7 +246,10 @@ def prepare():
     accepted_caddy = fetch_tag(CADDY, lock['caddy']['version'], 'caddy')
     if accepted_caddy != lock['caddy']['commit']:
         raise RuntimeError('Previously accepted Caddy tag moved')
-    changes = resolve_changes(lock, published_releases(CADDY))
+    sdk = lock['sdk']['core_replacement']
+    if fetch_tag(SDK, sdk['version'], 'sdk') != sdk['commit']:
+        raise RuntimeError('Previously accepted core SDK release tag moved')
+    changes = resolve_changes(lock, published_releases(CADDY), published_releases(SDK))
     if not changes:
         tag = urllib.parse.quote(lock['release']['release_tag'], safe='')
         release = api('GET', '/releases/tags/' + tag, missing=True)
@@ -221,7 +258,6 @@ def prepare():
         return
     git('config', 'user.name', 'github-actions[bot]')
     git('config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com')
-    branch = 'automation/core-' + base[:12] + '-' + changes.get('outline', lock['upstream']['commit'])[:12]
     outline_changed = 'outline' in changes
     if outline_changed:
         revision = changes['outline']
@@ -233,11 +269,21 @@ def prepare():
             'go', 'list', '-m', '-json', 'golang.getoutline.org/tunnel-server@' + revision],
             text=True, env={**os.environ, 'GOWORK': 'off', 'GOTOOLCHAIN': 'auto'}))
         lock['source']['outline_server_version'] = original['Version']
+    if 'sdk' in changes:
+        tag, revision = changes['sdk']
+        lock['sdk']['core'] = tag.rsplit('-dbby.', 1)[0]
+        lock['sdk']['core_replacement'].update(version=tag, commit=revision)
     replacement = lock['source']['outline_server_replacement']
     env = {**os.environ, 'GOWORK': 'off', 'GOTOOLCHAIN': 'auto'}
-    if outline_changed:
+    apply_sdk_pin(lock, '.')
+    apply_sdk_pin(lock, 'outlinecaddy')
+    if outline_changed or 'sdk' in changes:
+        subprocess.run(['go', 'mod', 'tidy'], check=True, env=env)
+        # Pin the complete root graph before exposing a resolvable core commit.
+        if git('status', '--porcelain'):
+            commit('chore(core): retain selected Dobby SDK release')
         core = git('rev-parse', 'HEAD')
-        push(branch)  # Make the immutable core revision resolvable as a Go module.
+        push('automation/core-' + core[:20])
         info = json.loads(subprocess.check_output([
             'go', 'list', '-m', '-json', 'github.com/' + lock['repository'] + '@' + core],
             text=True, env=env))
@@ -259,11 +305,7 @@ def prepare():
         '-require=golang.getoutline.org/tunnel-server@' + lock['source']['outline_server_version'],
         '-replace=golang.getoutline.org/tunnel-server=' + replacement['module'] + '@' + replacement['version']], check=True, env=env)
     subprocess.run(['go', '-C', 'outlinecaddy', 'mod', 'tidy'], check=True, env=env)
-    for component, module in [('core', 'golang.getoutline.org/sdk'), ('x', 'golang.getoutline.org/sdk/x')]:
-        info = json.loads(subprocess.check_output(['go', '-C', 'outlinecaddy', 'list', '-m', '-json', module], text=True, env=env))
-        if info.get('Replace'):
-            raise RuntimeError('SDK redirection is outside this server update policy')
-        lock['sdk'][component] = info['Version']
+    record_sdk_graph(lock)
     source = commit('chore(source): pin compiled core and Caddy inputs')
     lock['source'].update(commit=source, tag=source)
     lock['release'].update(release_identity(lock['release'], lock['caddy']['version']))

@@ -18,6 +18,11 @@ def load_environment():
     lock = json.loads(LOCK.read_text())
     source, caddy, toolchain, release = (lock[key] for key in ('source', 'caddy', 'go', 'release'))
     replacement = source['outline_server_replacement']
+    sdk = lock['sdk']['core_replacement']
+    if sdk['module'] != 'github.com/DobbyVPN/outline-sdk-dbby' or sdk['module_origin'] != 'https://github.com/DobbyVPN/outline-sdk-dbby':
+        raise RuntimeError('Core SDK must resolve from the accepted Dobby SDK repository')
+    if not re.fullmatch(r'[0-9a-f]{40}', sdk['commit']):
+        raise RuntimeError('Core SDK must pin its exact release commit')
     sha = source['commit']
     epoch = subprocess.check_output(['git', 'show', '-s', '--format=%ct', sha], text=True).strip()
     wrapper = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()

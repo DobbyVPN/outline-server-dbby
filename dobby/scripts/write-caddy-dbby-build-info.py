@@ -12,6 +12,7 @@ import subprocess
 from pathlib import Path
 
 from caddy_dbby_module_info import parse_go_version_m, require_module_replacement
+from caddy_dbby_sdk import verify_modules as verify_sdk_modules
 
 
 def required(name: str) -> str:
@@ -85,6 +86,7 @@ def main() -> None:
         raise SystemExit("Outline replacement pseudo-version does not encode its pinned commit")
 
     modules = parse_build_info(args.binary)
+    sdk_info = verify_sdk_modules(modules, json.loads(Path(required("LOCKFILE_PATH")).read_text()))
     module_versions = {module["path"]: module["version"] for module in modules}
     expected_modules = {
         "github.com/caddyserver/caddy/v2": caddy_version,
@@ -170,6 +172,7 @@ def main() -> None:
             "builder_image": required("GO_BUILDER_IMAGE"),
         },
         "modules": modules,
+        "sdk": sdk_info,
         "wrapper": {
             "repository": required("WRAPPER_REPOSITORY"),
             "commit": wrapper_commit,

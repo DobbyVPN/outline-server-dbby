@@ -116,7 +116,7 @@ def verify_source_scope(
     disallowed = [
         path
         for path in changed_paths
-        if not path.startswith(("outlinecaddy/", "dobby/", ".github/workflows/")) and path != ".gitignore" and path not in frozen_core_paths
+        if not path.startswith(("outlinecaddy/", "dobby/", ".github/workflows/")) and path not in (".gitignore", "go.mod", "go.sum") and path not in frozen_core_paths
     ]
     if disallowed:
         raise SourceScopeError("changes escape the allowed source paths: " + ", ".join(disallowed))

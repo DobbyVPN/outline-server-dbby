@@ -2,8 +2,8 @@
   "schema_version": 2,
   "source": {
     "repository": "DobbyVPN/outline-server-dbby",
-    "tag": "cde23bbaf3133500559f2f460b2f24ab3fe22b3c",
-    "commit": "cde23bbaf3133500559f2f460b2f24ab3fe22b3c",
+    "tag": "e7010fff8a9d5582076d8111b7d20c51ea6ca9d3",
+    "commit": "e7010fff8a9d5582076d8111b7d20c51ea6ca9d3",
     "upstream_base_repository": "OutlineFoundation/tunnel-server",
     "upstream_base_commit": "2606848229bf965ad3781ee38d033f6d0b9d3186",
     "outline_server_module": "golang.getoutline.org/tunnel-server",
@@ -13,8 +13,8 @@
     "outline_server_replacement": {
       "module": "github.com/DobbyVPN/outline-server-dbby",
       "module_origin": "https://github.com/DobbyVPN/outline-server-dbby",
-      "version": "v1.9.3-rc2.0.20261206214150-7db3b62e1b59",
-      "commit": "7db3b62e1b59d99c3346a349d4dd87c2e02012ce"
+      "version": "v1.9.3-rc2.0.20261207074413-f304b300f624",
+      "commit": "f304b300f6247aee1e7d35145fe172b80b384b6c"
     }
   },
   "caddy": {
@@ -28,16 +28,24 @@
     "builder_image": "golang:1.27.3-alpine@sha256:fa3d596898d9f126af7c01d14ee7597bab3f39cccf392ef36b69fe77cd681f18"
   },
   "release": {
-    "binary_version": "v2.11.9-r3-dbby.1",
-    "release_tag": "caddy-v2.11.9-r3-dbby.1",
+    "binary_version": "v2.11.9-r3-dbby.2",
+    "release_tag": "caddy-v2.11.9-r3-dbby.2",
     "image_repository": "ghcr.io/dobbyvpn/outline-server-dbby",
-    "image_tag": "v2.11.9-r3-dbby.1",
+    "image_tag": "v2.11.9-r3-dbby.2",
     "moving_image_tag": "latest-dbby"
   },
   "repository": "DobbyVPN/outline-server-dbby",
   "sdk": {
-    "core": "v0.0.23",
-    "x": "v0.2.2"
+    "core": "v0.1.0",
+    "x": "v0.2.2",
+    "core_replacement": {
+      "module": "github.com/DobbyVPN/outline-sdk-dbby",
+      "version": "v0.1.0-dbby.1",
+      "commit": "fd2fd0cb27c02b84fe5c39c01f3028422b2f3b44",
+      "module_origin": "https://github.com/DobbyVPN/outline-sdk-dbby"
+    },
+    "quic": "v0.64.1",
+    "qpack": "v0.6.0"
   },
   "upstream": {
     "repository": "OutlineFoundation/tunnel-server",

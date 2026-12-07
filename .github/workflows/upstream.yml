@@ -1,4 +1,4 @@
-name: Caddy stable and Outline master updates
+name: Caddy stable, Outline master and Dobby core SDK updates
 on:
   schedule:
     - cron: '30 3 * * *'
