@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 
 	"github.com/caddyserver/caddy/v2"
 	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
@@ -124,11 +125,7 @@ func (h WebSocketHandler) ServeHTTP(w http.ResponseWriter, r *http.Request, _ ca
 	var conn net.Conn
 	switch h.Type {
 	case StreamConnectionType:
-		writer := w
-		if _, ok := writer.(http.Hijacker); !ok {
-			writer = hijackableResponseWriter{ResponseWriter: writer}
-		}
-		streamConn, err := websocket.Upgrade(writer, r, nil)
+		streamConn, err := websocket.Upgrade(hijackableResponseWriter{ResponseWriter: w}, r, nil)
 		if err != nil {
 			h.logger.Error("failed to upgrade stream WebSocket", "err", err)
 			return nil
@@ -169,8 +166,8 @@ func websocketPacketTransport(r *http.Request) string {
 	return "ws"
 }
 
-// hijackableResponseWriter exposes [http.Hijacker] on an [http.ResponseWriter]
-// that only supports hijacking through [http.ResponseController].
+// hijackableResponseWriter exposes [http.Hijacker] through
+// [http.ResponseController] and bounds closure of the hijacked transport.
 type hijackableResponseWriter struct {
 	http.ResponseWriter
 }
@@ -178,12 +175,28 @@ type hijackableResponseWriter struct {
 var _ http.Hijacker = hijackableResponseWriter{}
 
 func (w hijackableResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	return http.NewResponseController(w.ResponseWriter).Hijack()
+	conn, buffered, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err != nil {
+		return nil, nil, err
+	}
+	return &boundedCloseConn{Conn: conn}, buffered, nil
 }
 
 // Unwrap keeps [http.ResponseController] working for callers further down.
 func (w hijackableResponseWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
+}
+
+// boundedCloseConn also handles opaque Caddy connections that prevent the SDK
+// from unwrapping TLS to close the raw transport directly.
+type boundedCloseConn struct {
+	net.Conn
+	closeOnce sync.Once
+}
+
+func (c *boundedCloseConn) Close() (err error) {
+	c.closeOnce.Do(func() { err = packetwebsocket.CloseTransport(c.Conn) })
+	return err
 }
 
 func requestClientIP(r *http.Request) net.IP {

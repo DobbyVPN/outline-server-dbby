@@ -15,7 +15,9 @@
 package packetwebsocket
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -29,10 +31,14 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 )
@@ -313,6 +319,211 @@ func TestPingControlDeadlineDoesNotExpireLaterPacketWrites(t *testing.T) {
 	require.NoError(t, <-writeErr)
 }
 
+func TestConcurrentReadDeadlines(t *testing.T) {
+	for _, nativeTLS := range []bool{false, true} {
+		for _, both := range []bool{false, true} {
+			t.Run(transportName(nativeTLS)+"/both="+strconv.FormatBool(both), func(t *testing.T) {
+				conn, client := newPacketPipe(t, nativeTLS)
+				setDeadline := conn.SetReadDeadline
+				if both {
+					setDeadline = conn.SetDeadline
+				}
+				readErr := make(chan error, 1)
+				readPackets := make(chan struct{})
+				go func() {
+					buffer := make([]byte, 256)
+					for range 100 {
+						if _, err := conn.Read(buffer); err != nil {
+							readErr <- err
+							return
+						}
+					}
+					close(readPackets)
+					_, err := conn.Read(buffer)
+					readErr <- err
+				}()
+
+				for range 100 {
+					require.NoError(t, setDeadline(time.Now().Add(3*time.Second)))
+					require.NoError(t, client.WriteMessage(websocket.BinaryMessage, []byte("packet")))
+				}
+				select {
+				case <-readPackets:
+				case err := <-readErr:
+					t.Fatalf("packet read failed: %v", err)
+				case <-time.After(3 * time.Second):
+					t.Fatal("packet reads stalled")
+				}
+				require.NoError(t, setDeadline(time.Now()))
+				select {
+				case err := <-readErr:
+					require.ErrorIs(t, err, net.ErrClosed)
+				case <-time.After(time.Second):
+					t.Fatal("deadline did not interrupt the read")
+				}
+			})
+		}
+	}
+}
+
+func TestExpiredWriteDeadlineAllowsPong(t *testing.T) {
+	for _, nativeTLS := range []bool{false, true} {
+		for _, reset := range []bool{false, true} {
+			t.Run(transportName(nativeTLS)+"/reset="+strconv.FormatBool(reset), func(t *testing.T) {
+				conn, client := newPacketPipe(t, nativeTLS)
+				require.NoError(t, conn.SetWriteDeadline(time.Now().Add(-time.Second)))
+				readResultCh := make(chan readResult, 1)
+				go func() {
+					buffer := make([]byte, 256)
+					n, err := conn.Read(buffer)
+					readResultCh <- readResult{n: n, payload: buffer[:n], err: err}
+				}()
+				pong := make(chan string, 1)
+				client.SetPongHandler(func(data string) error {
+					pong <- data
+					return nil
+				})
+				clientResult := make(chan readResult, 1)
+				go func() {
+					_, payload, err := client.ReadMessage()
+					clientResult <- readResult{payload: payload, err: err}
+				}()
+				require.NoError(t, client.WriteControl(websocket.PingMessage, []byte("keepalive"), time.Now().Add(time.Second)))
+				select {
+				case data := <-pong:
+					require.Equal(t, "keepalive", data)
+				case <-time.After(time.Second):
+					t.Fatal("expired application deadline prevented automatic Pong")
+				}
+				require.NoError(t, client.WriteMessage(websocket.BinaryMessage, []byte("incoming")))
+				result := <-readResultCh
+				require.NoError(t, result.err)
+				require.Equal(t, []byte("incoming"), result.payload)
+
+				if reset {
+					require.NoError(t, conn.SetWriteDeadline(time.Time{}))
+				}
+				n, err := conn.Write([]byte("outgoing"))
+				if reset {
+					require.NoError(t, err)
+					require.Equal(t, len("outgoing"), n)
+					result := <-clientResult
+					require.NoError(t, result.err)
+					require.Equal(t, []byte("outgoing"), result.payload)
+				} else {
+					// Pong must restore the expired deadline for application writes.
+					require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+					require.Zero(t, n)
+				}
+			})
+		}
+	}
+}
+
+func TestCloseReturnsPromptly(t *testing.T) {
+	for _, transport := range []struct {
+		name          string
+		nativeTLS     bool
+		caddyRecorder bool
+	}{
+		{name: "WS"},
+		{name: "WSS", nativeTLS: true},
+		{name: "Caddy WSS", nativeTLS: true, caddyRecorder: true},
+	} {
+		for _, peer := range []string{"healthy", "healthy expired deadline", "not reading", "blocked write", "failed write"} {
+			t.Run(transport.name+"/"+peer, func(t *testing.T) {
+				serverRaw, clientRaw := net.Pipe()
+				conn, client := newPacketTestConn(t, serverRaw, clientRaw, transport.nativeTLS, transport.caddyRecorder)
+				var writeErr chan error
+				var closeFrame chan error
+				switch peer {
+				case "healthy", "healthy expired deadline":
+					// Stop reading after the WebSocket close, leaving TLS close_notify blocked.
+					client.SetCloseHandler(func(int, string) error { return nil })
+					closeFrame = make(chan error, 1)
+					go func() {
+						_, _, err := client.ReadMessage()
+						closeFrame <- err
+					}()
+					if peer == "healthy expired deadline" {
+						require.NoError(t, conn.SetWriteDeadline(time.Now().Add(-time.Second)))
+					}
+				case "blocked write", "failed write":
+					started := make(chan struct{})
+					conn.wire.Conn = &writeSignalConn{Conn: conn.wire.Conn, started: started}
+					if peer == "failed write" {
+						require.NoError(t, conn.SetWriteDeadline(time.Now().Add(-time.Second)))
+					}
+					writeErr = make(chan error, 1)
+					go func() {
+						_, err := conn.Write([]byte("blocked packet"))
+						writeErr <- err
+					}()
+					<-started
+					if peer == "failed write" {
+						select {
+						case err := <-writeErr:
+							require.Error(t, err)
+							writeErr = nil
+						case <-time.After(200 * time.Millisecond):
+							t.Fatal("failed write stalled while closing the transport")
+						}
+					}
+				}
+
+				closed := make(chan error, 1)
+				start := time.Now()
+				go func() { closed <- conn.Close() }()
+				select {
+				case err := <-closed:
+					require.NoError(t, err)
+					require.Less(t, time.Since(start), 200*time.Millisecond)
+				case <-time.After(200 * time.Millisecond):
+					t.Fatal("Close stalled on an unresponsive transport")
+				}
+				if closeFrame != nil {
+					require.True(t, websocket.IsCloseError(<-closeFrame, websocket.CloseNormalClosure))
+				}
+				if writeErr != nil {
+					select {
+					case err := <-writeErr:
+						require.Error(t, err)
+					case <-time.After(time.Second):
+						t.Fatal("Close did not interrupt the packet write")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestFailedWSSWriteClosesTCPOnce(t *testing.T) {
+	for _, caddyRecorder := range []bool{false, true} {
+		t.Run("Caddy="+strconv.FormatBool(caddyRecorder), func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			defer listener.Close()
+			clientRaw, err := net.Dial("tcp", listener.Addr().String())
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = clientRaw.Close() })
+			serverRaw, err := listener.Accept()
+			require.NoError(t, err)
+			tracked := &closeCountingConn{Conn: serverRaw}
+			conn, _ := newPacketTestConn(t, tracked, clientRaw, true, caddyRecorder)
+
+			require.NoError(t, conn.SetWriteDeadline(time.Now().Add(-time.Second)))
+			n, err := conn.Write([]byte("failed packet"))
+			require.Zero(t, n)
+			require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+			require.ErrorIs(t, err, net.ErrClosed)
+			require.EqualValues(t, 1, tracked.closes.Load())
+			require.NoError(t, conn.Close())
+			require.NoError(t, conn.Close())
+			require.EqualValues(t, 1, tracked.closes.Load())
+		})
+	}
+}
+
 func TestNativeTLSPacketWriteAndOversizeDrop(t *testing.T) {
 	for _, size := range []int{1335, 16384} {
 		t.Run(strconv.Itoa(size), func(t *testing.T) {
@@ -381,6 +592,109 @@ func newPacketTestServer(t *testing.T, nativeTLS bool, readBufferSize int, resul
 	server.StartTLS()
 	t.Cleanup(server.Close)
 	return server
+}
+
+func transportName(nativeTLS bool) string {
+	if nativeTLS {
+		return "WSS"
+	}
+	return "WS"
+}
+
+// net.Pipe makes writes block as soon as the peer stops reading.
+func newPacketPipe(t *testing.T, nativeTLS bool) (*packetConn, *websocket.Conn) {
+	t.Helper()
+	serverRaw, clientRaw := net.Pipe()
+	return newPacketTestConn(t, serverRaw, clientRaw, nativeTLS, false)
+}
+
+func newPacketTestConn(t *testing.T, serverRaw, clientRaw net.Conn, nativeTLS, caddyRecorder bool) (*packetConn, *websocket.Conn) {
+	t.Helper()
+	t.Cleanup(func() {
+		_ = serverRaw.Close()
+		_ = clientRaw.Close()
+	})
+	require.NoError(t, serverRaw.SetDeadline(time.Now().Add(3*time.Second)))
+	require.NoError(t, clientRaw.SetDeadline(time.Now().Add(3*time.Second)))
+	var serverWire net.Conn = serverRaw
+	config := &tls.Config{MinVersion: tls.VersionTLS12}
+	scheme := "ws"
+	if nativeTLS {
+		certificate, roots := testTLSCertificate(t)
+		serverWire = tls.Server(serverRaw, &tls.Config{Certificates: []tls.Certificate{certificate}})
+		config.RootCAs = roots
+		scheme = "wss"
+	}
+	type upgradeResult struct {
+		conn net.Conn
+		err  error
+	}
+	upgraded := make(chan upgradeResult, 1)
+	go func() {
+		buffered := bufio.NewReadWriter(bufio.NewReader(serverWire), bufio.NewWriter(serverWire))
+		request, err := http.ReadRequest(buffered.Reader)
+		if err != nil {
+			upgraded <- upgradeResult{err: err}
+			return
+		}
+		if tlsConn, ok := serverWire.(*tls.Conn); ok {
+			state := tlsConn.ConnectionState()
+			request.TLS = &state
+		}
+		var writer http.ResponseWriter = &pipeResponseWriter{ResponseWriter: httptest.NewRecorder(), conn: serverWire, buffered: buffered}
+		if caddyRecorder {
+			// Use Caddy's opaque hijackedConn, as returned by access logging.
+			writer = caddyhttp.NewResponseRecorder(writer, nil, nil)
+		}
+		conn, err := Upgrade(writer, request, &net.UDPAddr{Port: 12345})
+		upgraded <- upgradeResult{conn: conn, err: err}
+	}()
+	dialer := websocket.Dialer{
+		TLSClientConfig: config,
+		NetDialContext: func(context.Context, string, string) (net.Conn, error) {
+			return clientRaw, nil
+		},
+	}
+	client, _, err := dialer.Dial(scheme+"://tunnel.test/ws", nil)
+	require.NoError(t, err)
+	result := <-upgraded
+	require.NoError(t, result.err)
+	require.NoError(t, result.conn.SetDeadline(time.Now().Add(3*time.Second)))
+	require.NoError(t, client.SetReadDeadline(time.Now().Add(3*time.Second)))
+	return result.conn.(*packetConn), client
+}
+
+type pipeResponseWriter struct {
+	http.ResponseWriter
+	conn     net.Conn
+	buffered *bufio.ReadWriter
+}
+
+func (w *pipeResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return w.conn, w.buffered, nil
+}
+
+type writeSignalConn struct {
+	net.Conn
+	started chan struct{}
+	once    sync.Once
+}
+
+func (c *writeSignalConn) Write(p []byte) (int, error) {
+	c.once.Do(func() { close(c.started) })
+	return c.Conn.Write(p)
+}
+
+func (c *writeSignalConn) Unwrap() net.Conn { return c.Conn }
+
+type closeCountingConn struct {
+	net.Conn
+	closes atomic.Int32
+}
+
+func (c *closeCountingConn) Close() error {
+	c.closes.Add(1)
+	return c.Conn.Close()
 }
 
 type unwrapTestResponseWriter struct {

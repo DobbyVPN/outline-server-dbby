@@ -24,6 +24,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
@@ -85,6 +86,7 @@ func (w *hijackResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 
 type recordConn struct {
 	net.Conn
+	closeOnce sync.Once
 
 	mu                  sync.Mutex
 	active              bool
@@ -143,9 +145,44 @@ func (c *recordConn) failWrite(err error) error {
 	defer c.mu.Unlock()
 	if c.writeErr == nil {
 		c.writeErr = errors.Join(net.ErrClosed, err)
-		_ = c.Conn.Close()
+		_ = c.Close()
 	}
 	return c.writeErr
+}
+
+func (c *recordConn) Close() (err error) {
+	c.closeOnce.Do(func() { err = CloseTransport(c.Conn) })
+	return err
+}
+
+// CloseTransport closes conn with a 100ms limit, repeatedly expiring its
+// deadlines so TLS close_notify cannot stall even through opaque wrappers.
+// Callers must ensure that the transport is closed only once.
+func CloseTransport(conn net.Conn) error {
+	_ = conn.SetDeadline(time.Now())
+	closed := make(chan error, 1)
+	go func() { closed <- conn.Close() }()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	timeout := time.NewTimer(100 * time.Millisecond)
+	defer timeout.Stop()
+	for {
+		select {
+		case err := <-closed:
+			// Interrupting TLS close_notify can report our forced deadline
+			// even though the underlying transport was closed successfully.
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				return nil
+			}
+			return err
+		case <-ticker.C:
+			// TLS Close replaces the deadline with a five-second timeout.
+			// Keep expiring it, including through opaque Caddy wrappers.
+			_ = conn.SetDeadline(time.Now())
+		case <-timeout.C:
+			return os.ErrDeadlineExceeded
+		}
+	}
 }
 
 func validateServerFrame(frame []byte) (headerLength, payloadLength int, err error) {
@@ -190,11 +227,10 @@ type packetConn struct {
 	remoteAddr *net.UDPAddr
 	nativeTLS  bool
 
-	readMu    sync.Mutex
-	writeMu   sync.Mutex
-	stateMu   sync.Mutex
-	readErr   error
-	closeOnce sync.Once
+	readMu  sync.Mutex
+	writeMu sync.Mutex
+	stateMu sync.Mutex
+	readErr error
 }
 
 var _ net.Conn = (*packetConn)(nil)
@@ -267,7 +303,7 @@ func (c *packetConn) abort(err error) error {
 	}
 	terminal := c.readErr
 	c.stateMu.Unlock()
-	c.closeOnce.Do(func() { _ = c.wire.Close() })
+	_ = c.wire.Close()
 	return terminal
 }
 
@@ -285,11 +321,9 @@ func (c *packetConn) Close() error {
 	}
 	c.stateMu.Unlock()
 	if !alreadyClosed {
-		_ = c.ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+		_ = c.ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(50*time.Millisecond))
 	}
-	var closeErr error
-	c.closeOnce.Do(func() { closeErr = c.wire.Close() })
-	return closeErr
+	return c.wire.Close()
 }
 
 func (c *packetConn) LocalAddr() net.Addr { return c.ws.LocalAddr() }
@@ -297,10 +331,10 @@ func (c *packetConn) LocalAddr() net.Addr { return c.ws.LocalAddr() }
 func (c *packetConn) RemoteAddr() net.Addr { return c.remoteAddr }
 
 func (c *packetConn) SetDeadline(t time.Time) error {
-	return errors.Join(c.ws.SetReadDeadline(t), c.wire.setApplicationWriteDeadline(t))
+	return errors.Join(c.wire.SetReadDeadline(t), c.wire.setApplicationWriteDeadline(t))
 }
 
-func (c *packetConn) SetReadDeadline(t time.Time) error { return c.ws.SetReadDeadline(t) }
+func (c *packetConn) SetReadDeadline(t time.Time) error { return c.wire.SetReadDeadline(t) }
 
 func (c *packetConn) SetWriteDeadline(t time.Time) error {
 	return c.wire.setApplicationWriteDeadline(t)
@@ -327,7 +361,8 @@ func (c *recordConn) setApplicationWriteDeadline(t time.Time) error {
 
 func (c *recordConn) applyWriteDeadlineLocked() error {
 	deadline := c.applicationDeadline
-	if !c.protocolDeadline.IsZero() && (deadline.IsZero() || c.protocolDeadline.Before(deadline)) {
+	// Control frames must work even when the application write deadline expired.
+	if !c.protocolDeadline.IsZero() {
 		deadline = c.protocolDeadline
 	}
 	return c.Conn.SetWriteDeadline(deadline)

@@ -15,10 +15,14 @@
 package outlinecaddy
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -26,6 +30,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
+	gorilla "github.com/gorilla/websocket"
 	"github.com/mholt/caddy-l4/layer4"
 	"go.uber.org/zap"
 	"golang.getoutline.org/sdk/transport"
@@ -144,4 +150,139 @@ func TestWebSocketHandler_RejectsNonUpgradeRequest(t *testing.T) {
 	if handled.Load() != 0 {
 		t.Errorf("connection handler invoked %d times, want 0", handled.Load())
 	}
+}
+
+func TestWebSocketHandler_CaddyWSSShutdownReturnsPromptly(t *testing.T) {
+	// Obtain a trusted test certificate without maintaining a separate fixture.
+	certServer := httptest.NewTLSServer(nil)
+	certServer.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(certServer.Certificate())
+
+	for _, version := range []uint16{tls.VersionTLS12, tls.VersionTLS13} {
+		t.Run(tls.VersionName(version), func(t *testing.T) {
+			// A pipe blocks TLS close_notify as soon as the peer stops reading.
+			serverRaw, clientRaw := net.Pipe()
+			t.Cleanup(func() {
+				_ = serverRaw.Close()
+				_ = clientRaw.Close()
+			})
+			if err := serverRaw.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if err := clientRaw.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			tracked := &streamCloseCountingConn{Conn: serverRaw}
+			serverTLS := tls.Server(tracked, &tls.Config{
+				Certificates: certServer.TLS.Certificates,
+				MinVersion:   version,
+				MaxVersion:   version,
+			})
+			ready := make(chan struct{})
+			ctx, shutdown := context.WithCancel(context.Background())
+			t.Cleanup(shutdown)
+			h := newTestWebSocketHandler(t, layer4.NextHandlerFunc(func(*layer4.Connection, layer4.Handler) error {
+				close(ready)
+				<-ctx.Done()
+				return nil
+			}))
+			finished := make(chan error, 1)
+			go func() {
+				buffered := bufio.NewReadWriter(bufio.NewReader(serverTLS), bufio.NewWriter(serverTLS))
+				req, err := http.ReadRequest(buffered.Reader)
+				if err != nil {
+					finished <- err
+					return
+				}
+				state := serverTLS.ConnectionState()
+				req.TLS = &state
+				writer := &streamPipeResponseWriter{
+					ResponseWriter: httptest.NewRecorder(), conn: serverTLS, buffered: buffered,
+				}
+				// Caddy's recorder implements Hijacker but returns an opaque
+				// hijackedConn that hides the TLS connection from the SDK.
+				finished <- h.ServeHTTP(caddyhttp.NewResponseRecorder(writer, nil, nil), req, nil)
+			}()
+
+			dialer := gorilla.Dialer{
+				HandshakeTimeout: 3 * time.Second,
+				TLSClientConfig: &tls.Config{
+					RootCAs: roots, MinVersion: version, MaxVersion: version,
+				},
+				NetDialContext: func(context.Context, string, string) (net.Conn, error) {
+					return clientRaw, nil
+				},
+			}
+			client, _, err := dialer.Dial("wss://127.0.0.1/tcp", nil)
+			if err != nil {
+				t.Fatalf("websocket upgrade failed: %v", err)
+			}
+			select {
+			case <-ready:
+			case err := <-finished:
+				t.Fatalf("ServeHTTP returned before invoking the stream handler: %v", err)
+			case <-time.After(3 * time.Second):
+				t.Fatal("stream handler was not invoked")
+			}
+
+			// Receive the normal WebSocket close without replying or reading
+			// further, leaving TLS close_notify blocked until shutdown aborts it.
+			client.SetCloseHandler(func(int, string) error { return nil })
+			if err := client.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			closeFrame := make(chan error, 1)
+			go func() {
+				_, _, err := client.ReadMessage()
+				closeFrame <- err
+			}()
+			start := time.Now()
+			shutdown()
+			select {
+			case err := <-finished:
+				if err != nil {
+					t.Fatalf("ServeHTTP() error = %v", err)
+				}
+				if elapsed := time.Since(start); elapsed >= 200*time.Millisecond {
+					t.Fatalf("WSS stream shutdown took %v, want < 200ms", elapsed)
+				} else {
+					t.Logf("WSS stream shutdown took %v", elapsed)
+				}
+			case <-time.After(200 * time.Millisecond):
+				t.Fatal("Caddy-wrapped WSS stream shutdown stalled on TLS close_notify")
+			}
+			if got := tracked.closes.Load(); got != 1 {
+				t.Errorf("underlying transport closed %d times, want 1", got)
+			}
+			select {
+			case err := <-closeFrame:
+				if !gorilla.IsCloseError(err, gorilla.CloseNormalClosure) {
+					t.Errorf("WebSocket close = %v, want normal closure", err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("peer did not receive the WebSocket close frame")
+			}
+		})
+	}
+}
+
+type streamPipeResponseWriter struct {
+	http.ResponseWriter
+	conn     net.Conn
+	buffered *bufio.ReadWriter
+}
+
+func (w *streamPipeResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return w.conn, w.buffered, nil
+}
+
+type streamCloseCountingConn struct {
+	net.Conn
+	closes atomic.Int32
+}
+
+func (c *streamCloseCountingConn) Close() error {
+	c.closes.Add(1)
+	return c.Conn.Close()
 }
