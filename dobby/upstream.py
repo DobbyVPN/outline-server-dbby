@@ -7,13 +7,14 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
 LOCK = Path('dobby/caddy-dbby.lock.json')
-CONTEXT = 'Server verification'
+REQUIRED_JOB = 'Core and extension verification'
 WORKFLOW = '/actions/workflows/upstream.yml'
 OUTLINE = 'OutlineFoundation/tunnel-server'
 CADDY = 'caddyserver/caddy'
@@ -31,6 +32,9 @@ def api(method, path, body=None, missing=False, repository=None):
         headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
                  'Accept': 'application/vnd.github+json', 'Content-Type': 'application/json',
                  'User-Agent': 'outline-server-dbby-updater'})
+    if path == '/actions/workflows/test.yml/dispatches':
+        # This API version returns the dispatched run ID rather than an empty 204.
+        request.add_header('X-GitHub-Api-Version', '2026-03-10')
     try:
         with urllib.request.urlopen(request, timeout=45) as response:
             raw = response.read()
@@ -315,6 +319,39 @@ def prepare():
     outputs(mode='update', base=base, revision=revision)
 
 
+def validate():
+    """Run the actual required Actions job on the candidate, not on the caller's SHA."""
+    guard(json.loads(LOCK.read_text()))
+    mode, revision = os.environ['UPDATE_MODE'], os.environ['CANDIDATE_SHA']
+    if mode not in ('update', 'release') or not re.fullmatch(r'[0-9a-f]{40}', revision):
+        raise RuntimeError('Invalid validation mode or revision')
+    branch = 'automation/candidate-' + revision[:20] if mode == 'update' else 'main'
+    if api('GET', '/git/ref/heads/' + branch)['object']['sha'] != revision:
+        raise RuntimeError('Candidate branch moved before validation')
+    dispatch = api('POST', '/actions/workflows/test.yml/dispatches', {'ref': branch})
+    run_id = dispatch.get('workflow_run_id') if isinstance(dispatch, dict) else None
+    if type(run_id) is not int or run_id < 1:
+        raise RuntimeError('Missing source verification run ID')
+    print(f'Waiting for source verification run {run_id} on {revision}', flush=True)
+    path = f'/actions/runs/{run_id}'
+    deadline = time.monotonic() + 95 * 60
+    while time.monotonic() < deadline:
+        run = api('GET', path)
+        if (run['id'] != run_id or run['head_sha'] != revision or run['head_branch'] != branch
+                or run['event'] != 'workflow_dispatch' or run['path'] != '.github/workflows/test.yml'):
+            raise RuntimeError('Unexpected source verification run')
+        if run['status'] == 'completed':
+            if run['conclusion'] != 'success':
+                raise RuntimeError('Source verification failed or was cancelled')
+            jobs = [job for job in api('GET', path + '/jobs')['jobs'] if job['name'] == REQUIRED_JOB]
+            if (len(jobs) != 1 or jobs[0]['head_sha'] != revision or jobs[0]['status'] != 'completed'
+                    or jobs[0]['conclusion'] != 'success'):
+                raise RuntimeError('Required source verification job did not pass on this commit')
+            return
+        time.sleep(20)
+    raise RuntimeError('Source verification timed out')
+
+
 def finish():
     lock = json.loads(LOCK.read_text())
     guard(lock)
@@ -322,9 +359,6 @@ def finish():
     if not all(re.fullmatch(r'[0-9a-f]{40}', value) for value in (base, revision)):
         raise RuntimeError('Invalid candidate/base commit')
     passed = os.environ.get('VALIDATION_RESULT') == 'success' and os.environ.get('BUILD_RESULT') == 'success'
-    api('POST', '/statuses/' + revision, {'state': 'success' if passed else 'failure',
-        'context': CONTEXT, 'description': 'Core, extension, interoperability and native/container build gates',
-        'target_url': os.environ['GITHUB_SERVER_URL'] + '/' + lock['repository'] + '/actions/runs/' + os.environ['GITHUB_RUN_ID']})
     if not passed:
         raise RuntimeError('Required validation/build failed; main and publication held')
     if api('GET', '/git/ref/heads/main')['object']['sha'] != base:
@@ -344,7 +378,7 @@ def finish():
 
 if __name__ == '__main__':
     try:
-        {'prepare': prepare, 'finish': finish}[sys.argv[1]]()
+        {'prepare': prepare, 'validate': validate, 'finish': finish}[sys.argv[1]]()
     except (RuntimeError, subprocess.CalledProcessError) as error:
         print(str(error), file=sys.stderr)
         sys.exit(1)

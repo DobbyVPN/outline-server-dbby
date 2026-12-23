@@ -87,7 +87,7 @@ class SelectionTests(unittest.TestCase):
 
 
 class AcceptanceTests(unittest.TestCase):
-    def run_finish(self,validation='success',build='success',main=None,mode='update'):
+    def run_finish(self,validation='success',build='success',main=None,mode='update',descends=True):
         context=tempfile.TemporaryDirectory();self.addCleanup(context.cleanup)
         file=Path(context.name)/'lock.json';file.write_text(json.dumps(lock()))
         env={'GITHUB_REPOSITORY':lock()['repository'],'GITHUB_REF':'refs/heads/main',
@@ -99,16 +99,15 @@ class AcceptanceTests(unittest.TestCase):
             calls.append((method,path,body))
             if path=='/git/ref/heads/main':
                 return {'object':{'sha':main or ('b'*40 if any(c[0]=='PATCH' for c in calls) else 'a'*40)}}
-        with patch.object(u,'LOCK',file),patch.dict(os.environ,env,clear=False),patch.object(u,'api',side_effect=api),patch.object(u,'git',return_value=''),patch.object(u,'ancestor',return_value=True):
+        with patch.object(u,'LOCK',file),patch.dict(os.environ,env,clear=False),patch.object(u,'api',side_effect=api),patch.object(u,'git',return_value=''),patch.object(u,'ancestor',return_value=descends):
             try:u.finish()
             except RuntimeError as error:return calls,str(error)
         return calls,None
 
-    def test_test_failure_marks_failed_and_holds_main(self):
+    def test_failed_validation_holds_main(self):
         calls,error=self.run_finish(validation='failure')
         self.assertIn('validation/build failed',error)
-        self.assertEqual(calls[0][2]['state'],'failure')
-        self.assertFalse(any(c[0]=='PATCH' for c in calls))
+        self.assertEqual(calls, [])
 
     def test_missing_image_build_holds_main(self):
         calls,error=self.run_finish(build='skipped')
@@ -123,8 +122,14 @@ class AcceptanceTests(unittest.TestCase):
     def test_passing_exact_candidate_is_fast_forwarded(self):
         calls,error=self.run_finish()
         self.assertIsNone(error)
+        self.assertFalse(any(c[0]=='POST' for c in calls))
         mutations=[c for c in calls if c[0]=='PATCH']
         self.assertEqual(mutations,[('PATCH','/git/refs/heads/main',{'sha':'b'*40,'force':False})])
+
+    def test_unrelated_candidate_holds_main(self):
+        calls,error=self.run_finish(descends=False)
+        self.assertIn('does not descend',error)
+        self.assertFalse(any(c[0]=='PATCH' for c in calls))
 
     def test_non_main_release_context_is_rejected(self):
         with patch.dict(os.environ,{'GITHUB_REPOSITORY':lock()['repository'],'GITHUB_REF':'refs/heads/maintenance/x','GITHUB_EVENT_NAME':'workflow_dispatch'}):

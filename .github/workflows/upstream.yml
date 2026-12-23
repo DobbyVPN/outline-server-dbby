@@ -40,11 +40,21 @@ jobs:
   validation:
     needs: prepare
     if: needs.prepare.outputs.mode != 'none'
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
     permissions:
       contents: read
-    uses: ./.github/workflows/test.yml
-    with:
-      revision: ${{ needs.prepare.outputs.revision }}
+      actions: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require source verification on the exact candidate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPDATE_MODE: ${{ needs.prepare.outputs.mode }}
+          CANDIDATE_SHA: ${{ needs.prepare.outputs.revision }}
+        run: python3 dobby/upstream.py validate
   build:
     needs: [prepare, validation]
     if: needs.prepare.outputs.mode != 'none'
@@ -90,7 +100,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      statuses: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
