@@ -111,5 +111,9 @@ class CandidateValidation(unittest.TestCase):
         self.assertIn('needs: [prepare, validation]', update)
         self.assertIn('needs: [prepare, validation, build]', update)
         self.assertIn('needs: [prepare, accept]', update)
-        self.assertNotIn('statuses: write', update)
+        self.assertNotIn('statuses: write', source)
+        self.assertEqual(update.count('statuses: write'), 1)
+        accept_section = update.split('\n  accept:\n', 1)[1].split('\n  publish:\n', 1)[0]
+        self.assertIn('statuses: write', accept_section)
+        self.assertIn('checks: read', accept_section)
         self.assertNotIn('checks: write', update)

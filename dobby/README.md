@@ -43,9 +43,12 @@ runs on main by dispatch or on the Berlin schedule. It dispatches test.yml on
 the generated candidate branch (main for a release retry) so GitHub Actions
 attaches the required `Core and extension verification` job to the tested SHA.
 The dispatcher waits for that exact run and job. Missing or mismatched results
-stop the update before the build. No synthetic commit status is written.
-The build must pass and main must still match its original base before the
-fast-forward. Publication requires a successful readback of the accepted SHA.
+stop the update before the build. Because GitHub branch protection does not
+evaluate `workflow_dispatch` check runs directly, `accept` verifies the passing
+GitHub Actions check run on the candidate SHA after the build passes and records
+a matching commit status before fast-forwarding `main`. The build must pass and
+main must still match its original base before the fast-forward. Publication
+requires a successful readback of the accepted SHA.
 
 Read-only
 validation jobs run core lifecycle/network regressions through the extension's

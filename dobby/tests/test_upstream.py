@@ -87,18 +87,25 @@ class SelectionTests(unittest.TestCase):
 
 
 class AcceptanceTests(unittest.TestCase):
-    def run_finish(self,validation='success',build='success',main=None,mode='update',descends=True):
+    def run_finish(self,validation='success',build='success',main=None,mode='update',descends=True,check_runs=None):
         context=tempfile.TemporaryDirectory();self.addCleanup(context.cleanup)
         file=Path(context.name)/'lock.json';file.write_text(json.dumps(lock()))
+        candidate='a'*40 if mode=='release' else 'b'*40
         env={'GITHUB_REPOSITORY':lock()['repository'],'GITHUB_REF':'refs/heads/main',
-            'GITHUB_EVENT_NAME':'workflow_dispatch','BASE_SHA':'a'*40,'CANDIDATE_SHA':'b'*40,
+            'GITHUB_EVENT_NAME':'workflow_dispatch','BASE_SHA':'a'*40,'CANDIDATE_SHA':candidate,
             'UPDATE_MODE':mode,'VALIDATION_RESULT':validation,'BUILD_RESULT':build,
             'GITHUB_SERVER_URL':'https://github.com','GITHUB_RUN_ID':'123'}
+        if check_runs is None:
+            check_runs=[{'name':u.REQUIRED_JOB,'head_sha':candidate,'app':{'id':u.ACTIONS_APP_ID},
+                         'status':'completed','conclusion':'success'}]
         calls=[]
         def api(method,path,body=None,**kwargs):
             calls.append((method,path,body))
             if path=='/git/ref/heads/main':
-                return {'object':{'sha':main or ('b'*40 if any(c[0]=='PATCH' for c in calls) else 'a'*40)}}
+                return {'object':{'sha':main or (candidate if any(c[0]=='PATCH' for c in calls) else 'a'*40)}}
+            if path.startswith(f'/commits/{candidate}/check-runs?'):
+                return {'check_runs':check_runs}
+            return None
         with patch.object(u,'LOCK',file),patch.dict(os.environ,env,clear=False),patch.object(u,'api',side_effect=api),patch.object(u,'git',return_value=''),patch.object(u,'ancestor',return_value=descends):
             try:u.finish()
             except RuntimeError as error:return calls,str(error)
@@ -112,24 +119,54 @@ class AcceptanceTests(unittest.TestCase):
     def test_missing_image_build_holds_main(self):
         calls,error=self.run_finish(build='skipped')
         self.assertIsNotNone(error)
-        self.assertFalse(any(c[0]=='PATCH' for c in calls))
+        self.assertFalse(any(c[0] in ('POST','PATCH') for c in calls))
 
     def test_main_advancement_holds_candidate(self):
         calls,error=self.run_finish(main='c'*40)
         self.assertIn('Main advanced',error)
-        self.assertFalse(any(c[0]=='PATCH' for c in calls))
+        self.assertFalse(any(c[0] in ('POST','PATCH') for c in calls))
 
-    def test_passing_exact_candidate_is_fast_forwarded(self):
+    def test_passing_exact_candidate_bridges_verified_check_run_and_fast_forwards(self):
         calls,error=self.run_finish()
         self.assertIsNone(error)
-        self.assertFalse(any(c[0]=='POST' for c in calls))
-        mutations=[c for c in calls if c[0]=='PATCH']
-        self.assertEqual(mutations,[('PATCH','/git/refs/heads/main',{'sha':'b'*40,'force':False})])
+        mutations=[(m,p,b) for m,p,b in calls if m in ('POST','PATCH')]
+        self.assertEqual(mutations,[
+            ('POST','/statuses/'+'b'*40,{
+                'state':'success',
+                'context':u.REQUIRED_JOB,
+                'description':'Verified by Core and extension verification and release build',
+                'target_url':'https://github.com/DobbyVPN/outline-server-dbby/actions/runs/123',
+            }),
+            ('PATCH','/git/refs/heads/main',{'sha':'b'*40,'force':False}),
+        ])
+        check_index=next(i for i,c in enumerate(calls) if c[1].startswith('/commits/'+'b'*40+'/check-runs?'))
+        status_index=next(i for i,c in enumerate(calls) if c[0]=='POST')
+        patch_index=next(i for i,c in enumerate(calls) if c[0]=='PATCH')
+        self.assertLess(check_index,status_index)
+        self.assertLess(status_index,patch_index)
+
+    def test_missing_or_untrusted_check_run_refuses_status_and_fast_forward(self):
+        for label,runs in [
+            ('empty',[]),
+            ('failed',[{'name':u.REQUIRED_JOB,'head_sha':'b'*40,'app':{'id':u.ACTIONS_APP_ID},'status':'completed','conclusion':'failure'}]),
+            ('wrong_app',[{'name':u.REQUIRED_JOB,'head_sha':'b'*40,'app':{'id':99999},'status':'completed','conclusion':'success'}]),
+            ('wrong_sha',[{'name':u.REQUIRED_JOB,'head_sha':'c'*40,'app':{'id':u.ACTIONS_APP_ID},'status':'completed','conclusion':'success'}]),
+            ('in_progress',[{'name':u.REQUIRED_JOB,'head_sha':'b'*40,'app':{'id':u.ACTIONS_APP_ID},'status':'in_progress','conclusion':None}]),
+        ]:
+            with self.subTest(label=label):
+                calls,error=self.run_finish(check_runs=runs)
+                self.assertIn('verification check did not pass',error)
+                self.assertFalse(any(c[0] in ('POST','PATCH') for c in calls))
+
+    def test_release_resume_does_not_post_status_or_patch_main(self):
+        calls,error=self.run_finish(mode='release')
+        self.assertIsNone(error)
+        self.assertFalse(any(c[0] in ('POST','PATCH') for c in calls))
 
     def test_unrelated_candidate_holds_main(self):
         calls,error=self.run_finish(descends=False)
         self.assertIn('does not descend',error)
-        self.assertFalse(any(c[0]=='PATCH' for c in calls))
+        self.assertFalse(any(c[0] in ('POST','PATCH') for c in calls))
 
     def test_non_main_release_context_is_rejected(self):
         with patch.dict(os.environ,{'GITHUB_REPOSITORY':lock()['repository'],'GITHUB_REF':'refs/heads/maintenance/x','GITHUB_EVENT_NAME':'workflow_dispatch'}):
