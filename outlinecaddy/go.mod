@@ -191,6 +191,6 @@ require (
 	howett.net/plist v1.0.1 // indirect
 )
 
-replace golang.getoutline.org/tunnel-server => github.com/DobbyVPN/outline-server-dbby v1.9.3-rc2.0.20261207074413-f304b300f624
+replace golang.getoutline.org/tunnel-server => github.com/DobbyVPN/outline-server-dbby v1.9.3-rc2.0.20261225115842-fc7e7f05c40d
 
 replace golang.getoutline.org/sdk => github.com/DobbyVPN/outline-sdk-dbby v0.1.1-dbby.1
