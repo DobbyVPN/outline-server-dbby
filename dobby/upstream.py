@@ -25,6 +25,35 @@ def git(*args, data=None, env=None):
     return subprocess.check_output(['git', *args], input=data, text=True, env=env).strip()
 
 
+def _api_error_detail(error):
+    try:
+        raw = error.read(4096)
+    except OSError:
+        return ''
+    finally:
+        try:
+            error.close()
+        except OSError:
+            pass
+    try:
+        payload = json.loads(raw.decode('utf-8', errors='replace')) if raw else None
+    except ValueError:
+        return ''
+    if not isinstance(payload, dict):
+        return ''
+    parts = []
+    if isinstance(payload.get('message'), str) and payload['message'].strip():
+        parts.append(payload['message'].strip())
+    if isinstance(payload.get('errors'), list):
+        for item in payload['errors'][:5]:
+            if isinstance(item, str) and item.strip():
+                parts.append(item.strip())
+            elif isinstance(item, dict) and isinstance(item.get('message'), str) and item['message'].strip():
+                parts.append(item['message'].strip())
+    detail = '; '.join(dict.fromkeys(' '.join(p.split()) for p in parts))
+    return f': {detail[:300]}' if detail else ''
+
+
 def api(method, path, body=None, missing=False, repository=None):
     url = 'https://api.github.com/repos/' + (repository or os.environ['GITHUB_REPOSITORY']) + path
     request = urllib.request.Request(url, method=method,
@@ -41,8 +70,10 @@ def api(method, path, body=None, missing=False, repository=None):
             return json.loads(raw) if raw else None
     except urllib.error.HTTPError as error:
         if missing and error.code == 404:
+            error.close()
             return None
-        raise RuntimeError(f'GitHub {method} {path}: HTTP {error.code}') from None
+        detail = _api_error_detail(error)
+        raise RuntimeError(f'GitHub {method} {path}: HTTP {error.code}{detail}') from None
 
 
 def stable_version(tag, prefix=''):
