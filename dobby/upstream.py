@@ -15,6 +15,7 @@ from pathlib import Path
 
 LOCK = Path('dobby/caddy-dbby.lock.json')
 REQUIRED_JOB = 'Core and extension verification'
+ACTIONS_APP_ID = 15368
 WORKFLOW = '/actions/workflows/upstream.yml'
 OUTLINE = 'OutlineFoundation/tunnel-server'
 CADDY = 'caddyserver/caddy'
@@ -383,6 +384,27 @@ def validate():
     raise RuntimeError('Source verification timed out')
 
 
+def require_verified_check_run(revision):
+    """Confirm the required GitHub Actions check run actually passed on revision."""
+    query = urllib.parse.urlencode({'check_name': REQUIRED_JOB, 'per_page': 100})
+    page = 1
+    while True:
+        payload = api('GET', f'/commits/{revision}/check-runs?{query}&page={page}')
+        runs = payload.get('check_runs') if isinstance(payload, dict) else None
+        if not isinstance(runs, list):
+            raise RuntimeError('Unexpected check-runs response for candidate')
+        for run in runs:
+            if (isinstance(run, dict) and run.get('name') == REQUIRED_JOB
+                    and run.get('head_sha') == revision
+                    and (run.get('app') or {}).get('id') == ACTIONS_APP_ID
+                    and run.get('status') == 'completed'
+                    and run.get('conclusion') == 'success'):
+                return run
+        if len(runs) < 100:
+            raise RuntimeError('Required GitHub Actions verification check did not pass on candidate')
+        page += 1
+
+
 def finish():
     lock = json.loads(LOCK.read_text())
     guard(lock)
@@ -399,6 +421,16 @@ def finish():
     if mode == 'update':
         if not ancestor(base, revision):
             raise RuntimeError('Candidate does not descend from validated main')
+        require_verified_check_run(revision)
+        # GitHub branch protection does not evaluate workflow_dispatch check runs;
+        # bridge the verified Actions check run with a matching commit status.
+        api('POST', '/statuses/' + revision, {
+            'state': 'success',
+            'context': REQUIRED_JOB,
+            'description': 'Verified by Core and extension verification and release build',
+            'target_url': (os.environ['GITHUB_SERVER_URL'] + '/' + lock['repository']
+                           + '/actions/runs/' + os.environ['GITHUB_RUN_ID']),
+        })
         api('PATCH', '/git/refs/heads/main', {'sha': revision, 'force': False})
     elif mode != 'release' or revision != base:
         raise RuntimeError('Invalid publication mode')
