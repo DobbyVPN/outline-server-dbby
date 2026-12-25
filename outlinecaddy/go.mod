@@ -13,7 +13,7 @@ require (
 	github.com/shadowsocks/go-shadowsocks2 v0.1.5
 	github.com/stretchr/testify v1.12.1
 	go.uber.org/zap v1.28.0
-	golang.getoutline.org/sdk v0.1.0
+	golang.getoutline.org/sdk v0.1.1
 	golang.getoutline.org/sdk/x v0.2.2
 	golang.getoutline.org/tunnel-server v1.9.3-rc2.0.20261105081328-2606848229bf
 )
@@ -193,4 +193,4 @@ require (
 
 replace golang.getoutline.org/tunnel-server => github.com/DobbyVPN/outline-server-dbby v1.9.3-rc2.0.20261207074413-f304b300f624
 
-replace golang.getoutline.org/sdk => github.com/DobbyVPN/outline-sdk-dbby v0.1.0-dbby.1
+replace golang.getoutline.org/sdk => github.com/DobbyVPN/outline-sdk-dbby v0.1.1-dbby.1
