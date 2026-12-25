@@ -135,6 +135,25 @@ class AcceptanceTests(unittest.TestCase):
         with patch.dict(os.environ,{'GITHUB_REPOSITORY':lock()['repository'],'GITHUB_REF':'refs/heads/maintenance/x','GITHUB_EVENT_NAME':'workflow_dispatch'}):
             with self.assertRaisesRegex(RuntimeError,'canonical main'):u.guard(lock())
 
+    def test_api_http_error_surfaces_bounded_github_message(self):
+        import io, urllib.error
+        body = json.dumps({'message': 'Required status check is expected',
+                           'errors': [{'message': 'Core and extension verification missing'}]}).encode()
+        err = urllib.error.HTTPError('https://api.github.com/x', 422, 'Unprocessable Entity', {}, io.BytesIO(body))
+        with patch.dict(os.environ, {'GH_TOKEN': 'secret-token', 'GITHUB_REPOSITORY': lock()['repository']}), \
+             patch.object(u.urllib.request, 'urlopen', side_effect=err):
+            with self.assertRaises(RuntimeError) as ctx:
+                u.api('PATCH', '/git/refs/heads/main', {'sha': 'b' * 40, 'force': False})
+        self.assertIn('HTTP 422: Required status check is expected; Core and extension verification missing', str(ctx.exception))
+        self.assertNotIn('secret-token', str(ctx.exception))
+        # Non-JSON error bodies fall back cleanly to status code only.
+        raw_err = urllib.error.HTTPError('https://api.github.com/x', 502, 'Bad Gateway', {}, io.BytesIO(b'<html>gateway</html>'))
+        with patch.dict(os.environ, {'GH_TOKEN': 'secret-token', 'GITHUB_REPOSITORY': lock()['repository']}), \
+             patch.object(u.urllib.request, 'urlopen', side_effect=raw_err):
+            with self.assertRaises(RuntimeError) as ctx:
+                u.api('GET', '/git/ref/heads/main')
+        self.assertEqual(str(ctx.exception), 'GitHub GET /git/ref/heads/main: HTTP 502')
+
 
 class ThreeWayTests(unittest.TestCase):
     def setUp(self):
